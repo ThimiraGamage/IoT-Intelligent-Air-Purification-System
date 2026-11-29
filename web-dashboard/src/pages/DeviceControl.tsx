@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Fan,
@@ -25,7 +25,7 @@ const modes = [
   {
     value: "auto",
     icon: Wind,
-    detail: "The purifier responds to simulated particle readings.",
+    detail: "The purifier responds automatically to live particle readings.",
   },
   {
     value: "manual",
@@ -46,11 +46,12 @@ const modes = [
 ] as const;
 
 export default function DeviceControl() {
-  const { device, sendCommand, command } = useApp();
+  const { device, sendCommand, command, connection } = useApp();
   const [fan, setFan] = useState<number | null>(null);
   const pending =
     command?.deviceId === device.id && command.status === "pending";
-  const disabled = !device.online || pending;
+  const offline = !device.online || connection !== "connected";
+  const disabled = offline || pending;
   const locked = disabled || device.childLock;
   const mode = modes.find((item) => item.value === device.mode)!;
   return (
@@ -60,11 +61,23 @@ export default function DeviceControl() {
         title="Your air, your way."
         description={`Fine-tune ${device.name} in your ${device.room.toLowerCase()}.`}
         action={
-          <span className={`badge ${device.online ? "green" : "amber"}`}>
-            {device.online ? "Device online" : "Device offline"}
+          <span className={`badge ${!offline ? "green" : "amber"}`}>
+            {!offline ? "Device online" : "Device offline · Controls disabled"}
           </span>
         }
       />
+      {offline && (
+        <div className="manage-command rejected" role="status">
+          <AlertCircle size={20} />
+          <div>
+            <strong>Purifier connection lost</strong>
+            <p>
+              Controls are disabled until your purifier is back online and
+              sending readings.
+            </p>
+          </div>
+        </div>
+      )}
       {command?.deviceId === device.id && (
         <div className={`manage-command ${command.status}`} role="status">
           {command.status === "pending" ? (
@@ -79,7 +92,7 @@ export default function DeviceControl() {
               {command.status === "pending"
                 ? "Command requested"
                 : command.status === "confirmed"
-                  ? "Confirmed by demo device"
+                  ? "Confirmed by purifier"
                   : "Command rejected"}
             </strong>
             <p>

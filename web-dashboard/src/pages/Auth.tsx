@@ -15,6 +15,36 @@ import {
 } from "../services/firebase";
 import "./management.css";
 
+function friendlyAuthError(err: unknown): string {
+  const msg = err instanceof Error ? err.message : "";
+  if (
+    msg.includes("auth/invalid-credential") ||
+    msg.includes("auth/wrong-password") ||
+    msg.includes("auth/user-not-found")
+  ) {
+    return "Incorrect email or password. Please check and try again.";
+  }
+  if (msg.includes("auth/email-already-in-use")) {
+    return "An account with this email already exists. Try signing in instead.";
+  }
+  if (msg.includes("auth/weak-password")) {
+    return "Please choose a stronger password (at least 8 characters).";
+  }
+  if (msg.includes("auth/invalid-email")) {
+    return "Please enter a valid email address.";
+  }
+  if (msg.includes("auth/too-many-requests")) {
+    return "Too many attempts. Please wait a moment and try again.";
+  }
+  if (msg.includes("auth/popup-closed-by-user")) {
+    return "Google sign-in was cancelled.";
+  }
+  if (msg.includes("auth/unauthorized-domain")) {
+    return "Sign-in is not available from this address yet. Please try localhost.";
+  }
+  return "Could not complete sign-in right now. Please try again.";
+}
+
 export default function Auth() {
   const { updateSettings, notify } = useApp();
   const location = useLocation();
@@ -34,9 +64,7 @@ export default function Auth() {
   async function handleGoogleSignIn() {
     setError("");
     if (!isFirebaseConfigured) {
-      setError(
-        "Firebase is not configured. Add VITE_FIREBASE_* keys to .env.",
-      );
+      setError("Account sign-in is temporarily unavailable.");
       return;
     }
     setBusy(true);
@@ -52,16 +80,10 @@ export default function Auth() {
         name: displayName,
         email: user.email || "",
       }).catch(() => {});
-      notify("Signed in with Google");
+      notify("Welcome back! You are signed in.");
       navigate("/devices");
     } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Google sign-in failed.";
-      setError(
-        msg.includes("auth/unauthorized-domain")
-          ? `Domain "${window.location.hostname}" is not authorized for Google Sign-In. Open http://localhost:5173 or add "${window.location.hostname}" in Firebase Console -> Authentication -> Settings -> Authorized domains.`
-          : msg,
-      );
+      setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -71,9 +93,7 @@ export default function Auth() {
     event.preventDefault();
     setError("");
     if (!isFirebaseConfigured) {
-      setError(
-        "Firebase is not configured. Add VITE_FIREBASE_* keys to .env.",
-      );
+      setError("Account sign-in is temporarily unavailable.");
       return;
     }
     setBusy(true);
@@ -81,12 +101,12 @@ export default function Auth() {
       if (forgot) {
         await sendFirebasePasswordReset(email);
         setSent(true);
-        notify("Password reset email sent");
+        notify("Password reset email sent. Check your inbox.");
         return;
       }
       if (register) {
         if (!name.trim()) {
-          setError("Enter your name to create an account.");
+          setError("Please enter your name to create an account.");
           return;
         }
         const user = await registerWithFirebase(name, email, password);
@@ -94,19 +114,19 @@ export default function Auth() {
           name: user.displayName || name.trim(),
           email: user.email || email.trim(),
         });
-        notify("Account created and signed in");
+        notify("Welcome to Aeris! Your account is ready.");
       } else {
         const user = await signInWithFirebase(email, password);
         updateSettings({
           name: user.displayName || email.split("@")[0] || "User",
           email: user.email || email.trim(),
         });
-        notify("Signed in with Firebase");
+        notify("Welcome back! You are signed in.");
       }
       setPassword("");
       navigate("/devices");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -143,7 +163,7 @@ export default function Auth() {
       </section>
       <main className="manage-auth-panel">
         <div className="manage-auth-inner" key={location.pathname}>
-          <span className="badge green">Firebase account</span>
+          <span className="badge green">Aeris account</span>
           {currentUser && (
             <div
               className="card"
@@ -181,10 +201,10 @@ export default function Auth() {
           </h1>
           <p className="muted">
             {forgot
-              ? "Enter your email to receive a Firebase password reset link."
+              ? "Enter your email and we will send you a link to reset your password."
               : register
-                ? "Create an Aeris account to register and manage your purifiers."
-                : "Sign in to register your ESP32 purifiers and view live telemetry."}
+                ? "Create an Aeris account to connect and manage your purifiers."
+                : "Sign in to connect your purifiers and view live air quality."}
           </p>
           {sent && forgot ? (
             <div className="manage-confirm" role="status">
@@ -313,8 +333,8 @@ export default function Auth() {
               size={16}
               style={{ verticalAlign: "middle", marginRight: 6 }}
             />
-            Sign in with your Aeris account to register purifiers, view live
-            ESP32 readings, and sync your preferences across devices.
+            Sign in with your Aeris account to connect your purifiers, view live
+            air quality, and save your preferences.
           </div>
         </div>
       </main>

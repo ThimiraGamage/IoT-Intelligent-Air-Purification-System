@@ -39,6 +39,7 @@ interface NavigatorBluetooth {
     filters: Array<{ namePrefix?: string; services?: string[] }>;
     optionalServices?: string[];
   }): Promise<BleDeviceHandle>;
+  getDevices?: () => Promise<BleDeviceHandle[]>;
 }
 
 export interface DiscoveredAerisDevice {
@@ -61,6 +62,40 @@ const decodeText = (view: DataView | undefined): string => {
   return new TextDecoder().decode(view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength)).trim();
 };
 
+export async function getKnownAerisDevices(): Promise<DiscoveredAerisDevice[]> {
+  if (!isWebBluetoothSupported()) return [];
+  const bluetooth = (navigator as unknown as { bluetooth: NavigatorBluetooth })
+    .bluetooth;
+  if (typeof bluetooth.getDevices !== "function") return [];
+  try {
+    const devices = await bluetooth.getDevices();
+    const aerisDevices = devices.filter((d) => d.name?.startsWith("Aeris-"));
+    const results: DiscoveredAerisDevice[] = [];
+    for (const device of aerisDevices) {
+      if (!device.gatt) continue;
+      try {
+        const server = await device.gatt.connect();
+        const service = await server.getPrimaryService(AERIS_BLE_SERVICE_UUID);
+        const serialChar = await service.getCharacteristic(AERIS_BLE_SERIAL_UUID);
+        const serialValue = await serialChar.readValue();
+        const serialNumber = decodeText(serialValue).toUpperCase();
+        if (serialNumber) {
+          results.push({
+            device,
+            serialNumber,
+            bleName: device.name || serialNumber,
+          });
+        }
+      } catch {
+        // Device may be out of range right now
+      }
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export async function discoverAerisOverBluetooth(): Promise<DiscoveredAerisDevice> {
   if (!isWebBluetoothSupported()) {
     throw new Error(
@@ -76,7 +111,7 @@ export async function discoverAerisOverBluetooth(): Promise<DiscoveredAerisDevic
   });
 
   if (!device.gatt) {
-    throw new Error("Selected Bluetooth device does not expose GATT.");
+    throw new Error("Could not connect to this Bluetooth device.");
   }
 
   const server = await device.gatt.connect();
@@ -86,7 +121,7 @@ export async function discoverAerisOverBluetooth(): Promise<DiscoveredAerisDevic
   const serialNumber = decodeText(serialValue).toUpperCase();
 
   if (!serialNumber) {
-    throw new Error("Could not read Serial Number from the ESP32 device.");
+    throw new Error("Could not read the Serial Number from your purifier.");
   }
 
   return {
@@ -103,7 +138,7 @@ export async function provisionWifiOverBluetooth(
   onStatus?: (status: string) => void,
 ): Promise<{ serialNumber: string; ip?: string }> {
   if (!device.gatt) {
-    throw new Error("Bluetooth GATT connection is unavailable.");
+    throw new Error("Bluetooth connection is unavailable. Please scan again.");
   }
 
   const server = device.gatt.connected ? device.gatt : await device.gatt.connect();
@@ -119,7 +154,7 @@ export async function provisionWifiOverBluetooth(
         statusChar.removeEventListener("characteristicvaluechanged", onNotify);
         reject(
           new Error(
-            "Timed out waiting for ESP32 Wi-Fi confirmation. Verify 2.4 GHz SSID/password.",
+            "Your purifier took too long to connect to Wi-Fi. Please check your Wi-Fi name and password.",
           ),
         );
       }, 25000);
@@ -140,7 +175,7 @@ export async function provisionWifiOverBluetooth(
           statusChar.removeEventListener("characteristicvaluechanged", onNotify);
           reject(
             new Error(
-              "ESP32 failed to connect to Wi-Fi. Check the 2.4 GHz SSID and password.",
+              "Could not connect your purifier to Wi-Fi. Please check your Wi-Fi name and password.",
             ),
           );
         }

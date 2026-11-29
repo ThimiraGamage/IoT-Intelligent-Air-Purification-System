@@ -47,6 +47,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     sendCommand: service.sendCommand,
     updateDevice: service.updateDevice,
     addDevice: service.addDevice,
+    removeDevice: service.removeDevice,
     markRead: service.markRead,
     deleteNotification: service.deleteNotification,
     addRule: service.addRule,

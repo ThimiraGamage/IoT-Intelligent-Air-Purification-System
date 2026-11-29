@@ -12,17 +12,22 @@ import {
   House,
   Cpu,
   Clock3,
+  Trash2,
 } from "lucide-react";
 import type { User } from "firebase/auth";
 import { useApp } from "../hooks/useApp";
 import {
   discoverAerisOverBluetooth,
+  getKnownAerisDevices,
   isWebBluetoothSupported,
   provisionWifiOverBluetooth,
   type BleDeviceHandle,
+  type DiscoveredAerisDevice,
 } from "../services/ble";
 import {
-  registerUserDeviceInRtdb,
+  checkDeviceBinding,
+  claimDeviceInRtdb,
+  isFirebaseConfigured,
   subscribeAuthState,
 } from "../services/firebase";
 import { Heading } from "./ManagementUI";
@@ -34,6 +39,7 @@ export default function Devices() {
     device,
     selectDevice,
     addDevice,
+    removeDevice,
     updateDevice,
     simulateConnection,
     connection,
@@ -46,14 +52,73 @@ export default function Devices() {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [bleDevice, setBleDevice] = useState<BleDeviceHandle | null>(null);
+  const [discoveredList, setDiscoveredList] = useState<DiscoveredAerisDevice[]>([]);
+  const [setupMode, setSetupMode] = useState<"auto" | "manual">("auto");
   const [bleStatus, setBleStatus] = useState("");
   const [bleBusy, setBleBusy] = useState(false);
-  const [wifiSsid, setWifiSsid] = useState("");
+  const [savedSsid] = useState(() => {
+    try {
+      return localStorage.getItem("aeris-last-wifi-ssid") || "";
+    } catch {
+      return "";
+    }
+  });
+  const [wifiSsid, setWifiSsid] = useState(() => {
+    try {
+      return localStorage.getItem("aeris-last-wifi-ssid") || "";
+    } catch {
+      return "";
+    }
+  });
   const [wifiPass, setWifiPass] = useState("");
+  const [useDifferentWifi, setUseDifferentWifi] = useState(false);
   const [wifiProvisioned, setWifiProvisioned] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
 
   useEffect(() => subscribeAuthState(setCurrentUser), []);
+
+  useEffect(() => {
+    if (!adding || editing || setupMode !== "auto" || !isWebBluetoothSupported()) {
+      return;
+    }
+    let cancelled = false;
+    void getKnownAerisDevices().then((found) => {
+      if (cancelled) return;
+      setDiscoveredList(found);
+      setBleStatus(
+        found.length
+          ? `Found ${found.length} available purifier${found.length === 1 ? "" : "s"}. Select one below or scan for a new purifier.`
+          : "No previously paired purifiers in range. Click Scan to find a new purifier.",
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adding, editing, setupMode]);
+
+  async function selectDiscoveredDevice(found: DiscoveredAerisDevice) {
+    setError("");
+    if (isFirebaseConfigured && currentUser) {
+      const binding = await checkDeviceBinding(
+        found.serialNumber,
+        currentUser.uid,
+      );
+      if (binding.bound && !binding.ownedByCurrentUser) {
+        setBleStatus("");
+        setError(
+          `Purifier ${found.serialNumber} is already bound to another account${binding.ownerEmail ? ` (${binding.ownerEmail})` : ""}.`,
+        );
+        return;
+      }
+    }
+    setBleDevice(found.device);
+    setCode(found.serialNumber);
+    setWifiProvisioned(false);
+    setBleStatus(
+      `Selected ${found.bleName} (${found.serialNumber}). Send Wi-Fi credentials below.`,
+    );
+    notify(`Selected ${found.serialNumber}`);
+  }
 
   async function scanBluetooth() {
     setError("");
@@ -61,11 +126,12 @@ export default function Devices() {
     setBleStatus("Scanning for nearby Aeris purifiers via Bluetooth...");
     try {
       const found = await discoverAerisOverBluetooth();
-      setBleDevice(found.device);
-      setCode(found.serialNumber);
-      setWifiProvisioned(false);
-      setBleStatus(`Found ${found.bleName} (${found.serialNumber}). Enter Wi-Fi below.`);
-      notify(`Discovered ${found.serialNumber}`);
+      setDiscoveredList((prev) =>
+        prev.some((d) => d.serialNumber === found.serialNumber)
+          ? prev
+          : [found, ...prev],
+      );
+      await selectDiscoveredDevice(found);
     } catch (err) {
       setBleStatus("");
       setError(
@@ -84,21 +150,31 @@ export default function Devices() {
     }
     setError("");
     setBleBusy(true);
-    setBleStatus("Sending Wi-Fi credentials to ESP32 over Bluetooth...");
+    setBleStatus("Connecting your purifier to Wi-Fi...");
     try {
       const res = await provisionWifiOverBluetooth(
         bleDevice,
         wifiSsid,
         wifiPass,
-        (status) => setBleStatus(`ESP32 status: ${status}`),
+        (status) => {
+          if (status === "CONNECTING")
+            setBleStatus("Purifier is connecting to Wi-Fi...");
+          else if (status.startsWith("CONNECTED|"))
+            setBleStatus("Purifier connected to Wi-Fi!");
+        },
       );
       setWifiProvisioned(true);
       setWifiPass("");
+      try {
+        localStorage.setItem("aeris-last-wifi-ssid", wifiSsid.trim());
+      } catch {
+        /* ignore storage errors */
+      }
       if (res.serialNumber) setCode(res.serialNumber);
       setBleStatus(
-        `Wi-Fi connected${res.ip ? ` (${res.ip})` : ""}! Click Pair device below to register.`,
+        "Wi-Fi connected! Click Register device below to finish setup.",
       );
-      notify("ESP32 connected to Wi-Fi");
+      notify("Purifier connected to Wi-Fi");
     } catch (err) {
       setBleStatus("");
       setError(
@@ -121,26 +197,44 @@ export default function Devices() {
     const isEspSerial = /^AERIS-[A-F0-9]{8,12}$/i.test(trimmedCode);
     if (!editing && !isEspSerial) {
       setError(
-        "Scan via Bluetooth or enter a valid ESP32 S/N (e.g. AERIS-3C61051AB2C4).",
+        "Scan via Bluetooth or enter your purifier's Serial Number (e.g. AERIS-3C61051AB2C4).",
       );
       return;
     }
     if (editing)
       updateDevice(editing, { name: name.trim(), room: room.trim() });
     else {
-      addDevice(name.trim(), room.trim(), trimmedCode);
-      if (currentUser) {
+      const serial = trimmedCode.toUpperCase();
+      if (isFirebaseConfigured) {
+        if (!currentUser) {
+          setError("Sign in to your Aeris account to bind a purifier.");
+          return;
+        }
         try {
-          await registerUserDeviceInRtdb(currentUser.uid, {
-            id: trimmedCode.toUpperCase(),
-            name: name.trim(),
-            room: room.trim(),
-            serialNumber: trimmedCode.toUpperCase(),
-          });
-        } catch {
-          /* Local pairing still succeeds if RTDB rules restrict user writes */
+          const claim = await claimDeviceInRtdb(
+            currentUser.uid,
+            currentUser.email || "",
+            {
+              id: serial,
+              name: name.trim(),
+              room: room.trim(),
+              serialNumber: serial,
+            },
+          );
+          if (!claim.ok) {
+            setError(claim.reason);
+            return;
+          }
+        } catch (err) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Could not verify this purifier right now. Please try again.",
+          );
+          return;
         }
       }
+      addDevice(name.trim(), room.trim(), serial);
     }
     setAdding(false);
     setEditing(null);
@@ -148,7 +242,7 @@ export default function Devices() {
     setBleStatus("");
     setWifiProvisioned(false);
     setError("");
-    notify(editing ? "Device details saved" : "ESP32 purifier paired");
+    notify(editing ? "Device details saved" : "Purifier connected");
   }
   return (
     <div className="manage-stack">
@@ -224,89 +318,181 @@ export default function Devices() {
             </div>
             {!editing && (
               <>
-                <div
-                  className="card"
-                  style={{
-                    padding: "1rem",
-                    marginBottom: "0.75rem",
-                    borderStyle: "dashed",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "0.75rem",
-                      flexWrap: "wrap",
+                <div style={{ display: "flex", gap: "0.5rem", marginBottom: "0.5rem" }}>
+                  <button
+                    type="button"
+                    className={`button small ${setupMode === "auto" ? "primary" : "secondary"}`}
+                    onClick={() => {
+                      setSetupMode("auto");
+                      setError("");
                     }}
                   >
-                    <div>
-                      <strong>1. Auto-discover via Bluetooth</strong>
-                      <p className="manage-field-note" style={{ margin: 0 }}>
-                        {isWebBluetoothSupported()
-                          ? "Scan for nearby Aeris ESP32 devices and configure Wi-Fi automatically."
-                          : "Web Bluetooth requires Chrome/Edge over HTTPS or localhost. You can still enter S/N manually below."}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="button secondary"
-                      disabled={bleBusy || !isWebBluetoothSupported()}
-                      onClick={scanBluetooth}
-                    >
-                      <Bluetooth size={16} />
-                      {bleBusy ? "Working..." : "Scan via Bluetooth"}
-                    </button>
-                  </div>
-
-                  {bleStatus && (
-                    <p
-                      className="manage-field-note"
-                      style={{ marginTop: "0.6rem", fontWeight: 600 }}
-                    >
-                      {bleStatus}
-                    </p>
-                  )}
-
-                  {bleDevice && !wifiProvisioned && (
-                    <div
-                      className="manage-form-grid"
-                      style={{ marginTop: "0.75rem" }}
-                    >
-                      <label>
-                        2.4 GHz Wi-Fi SSID
-                        <input
-                          placeholder="Your Wi-Fi network name"
-                          value={wifiSsid}
-                          onChange={(event) => setWifiSsid(event.target.value)}
-                          autoComplete="off"
-                        />
-                      </label>
-                      <label>
-                        Wi-Fi Password
-                        <input
-                          type="password"
-                          placeholder="Wi-Fi password"
-                          value={wifiPass}
-                          onChange={(event) => setWifiPass(event.target.value)}
-                          autoComplete="off"
-                        />
-                      </label>
-                      <div>
-                        <button
-                          type="button"
-                          className="button primary"
-                          disabled={bleBusy}
-                          onClick={sendWifiViaBluetooth}
-                        >
-                          <Wifi size={16} />
-                          Send Wi-Fi to Device
-                        </button>
-                      </div>
-                    </div>
-                  )}
+                    <Bluetooth size={15} />
+                    Auto-discover
+                  </button>
+                  <button
+                    type="button"
+                    className={`button small ${setupMode === "manual" ? "primary" : "secondary"}`}
+                    onClick={() => {
+                      setSetupMode("manual");
+                      setError("");
+                    }}
+                  >
+                    Manual S/N entry
+                  </button>
                 </div>
+
+                {setupMode === "auto" && (
+                  <div
+                    className="card"
+                    style={{
+                      padding: "1rem",
+                      marginBottom: "0.75rem",
+                      borderStyle: "dashed",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        gap: "0.75rem",
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <div>
+                        <strong>1. Available purifiers</strong>
+                        <p className="manage-field-note" style={{ margin: 0 }}>
+                          {isWebBluetoothSupported()
+                            ? "Select an available purifier below or scan for a new one."
+                            : "Bluetooth setup works in Chrome or Edge. Use Manual S/N entry if unsupported."}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        disabled={bleBusy || !isWebBluetoothSupported()}
+                        onClick={scanBluetooth}
+                      >
+                        <Bluetooth size={16} />
+                        {bleBusy ? "Scanning..." : "Scan for purifiers"}
+                      </button>
+                    </div>
+
+                    {bleStatus && (
+                      <p
+                        className="manage-field-note"
+                        style={{ marginTop: "0.6rem", fontWeight: 600 }}
+                      >
+                        {bleStatus}
+                      </p>
+                    )}
+
+                    {discoveredList.length > 0 && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "0.5rem",
+                          marginTop: "0.65rem",
+                        }}
+                      >
+                        {discoveredList.map((item) => (
+                          <button
+                            key={item.serialNumber}
+                            type="button"
+                            className={`button small ${code === item.serialNumber ? "primary" : "secondary"
+                              }`}
+                            onClick={() => void selectDiscoveredDevice(item)}
+                          >
+                            {item.bleName} ({item.serialNumber})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {bleDevice && !wifiProvisioned && (
+                      <div style={{ marginTop: "0.85rem" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: "0.5rem",
+                            flexWrap: "wrap",
+                            marginBottom: "0.5rem",
+                          }}
+                        >
+                          <strong>2. Wi-Fi connection</strong>
+                          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                            {savedSsid && (
+                              <button
+                                type="button"
+                                className="button secondary small"
+                                onClick={() => {
+                                  setUseDifferentWifi(!useDifferentWifi);
+                                  if (useDifferentWifi) setWifiSsid(savedSsid);
+                                  else setWifiSsid("");
+                                }}
+                              >
+                                {useDifferentWifi
+                                  ? `Use saved Wi-Fi (${savedSsid})`
+                                  : "Send different Wi-Fi"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="button secondary small"
+                              onClick={() => setSetupMode("manual")}
+                            >
+                              Switch to manual mode
+                            </button>
+                          </div>
+                        </div>
+                        <p className="manage-field-note" style={{ marginTop: 0 }}>
+                          For security, browsers cannot read your Wi-Fi password
+                          automatically. Enter your 2.4 GHz Wi-Fi details below.
+                        </p>
+                        <div className="manage-form-grid">
+                          <label>
+                            2.4 GHz Wi-Fi SSID
+                            <input
+                              placeholder="Your Wi-Fi network name"
+                              value={wifiSsid}
+                              onChange={(event) =>
+                                setWifiSsid(event.target.value)
+                              }
+                              autoComplete="off"
+                            />
+                          </label>
+                          <label>
+                            Wi-Fi Password
+                            <input
+                              type="password"
+                              placeholder="Wi-Fi password"
+                              value={wifiPass}
+                              onChange={(event) =>
+                                setWifiPass(event.target.value)
+                              }
+                              autoComplete="off"
+                            />
+                          </label>
+                          <div>
+                            <button
+                              type="button"
+                              className="button primary"
+                              disabled={bleBusy}
+                              onClick={sendWifiViaBluetooth}
+                            >
+                              <Wifi size={16} />
+                              Send Wi-Fi to Device
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <label>
                   Device Serial Number (S/N)
@@ -319,8 +505,9 @@ export default function Devices() {
                   />
                 </label>
                 <p className="manage-field-note">
-                  Auto-filled after Bluetooth discovery, or enter your ESP32
-                  S/N manually (e.g. <code>AERIS-3C61051AB2C4</code>).
+                  {setupMode === "auto"
+                    ? "Auto-filled when you select a purifier above."
+                    : "Enter your purifier S/N manually (e.g. AERIS-3C61051AB2C4)."}
                 </p>
               </>
             )}
@@ -383,19 +570,32 @@ export default function Devices() {
                 {item.online ? <Wifi size={13} /> : <WifiOff size={13} />}
                 {item.online ? "Online" : "Offline"}
               </span>
-              <button
-                className="manage-icon-button"
-                aria-label={`Edit ${item.name}`}
-                onClick={() => {
-                  setEditing(item.id);
-                  setAdding(false);
-                  setName(item.name);
-                  setRoom(item.room);
-                  setError("");
-                }}
-              >
-                <Pencil size={17} />
-              </button>
+              <div style={{ display: "flex", gap: "0.35rem" }}>
+                <button
+                  className="manage-icon-button"
+                  aria-label={`Edit ${item.name}`}
+                  onClick={() => {
+                    setEditing(item.id);
+                    setAdding(false);
+                    setName(item.name);
+                    setRoom(item.room);
+                    setError("");
+                  }}
+                >
+                  <Pencil size={17} />
+                </button>
+                <button
+                  className="manage-icon-button"
+                  aria-label={`Remove ${item.name}`}
+                  title="Remove device"
+                  onClick={() => {
+                    if (editing === item.id) setEditing(null);
+                    removeDevice(item.id);
+                  }}
+                >
+                  <Trash2 size={17} />
+                </button>
+              </div>
             </div>
             <div className="manage-inline">
               <span className="manage-icon">
@@ -451,35 +651,37 @@ export default function Devices() {
           </section>
         ))}
       </div>
-      <section className="card manage-pad">
-        <div className="manage-setting-row">
-          <div className="manage-inline">
-            <span className="manage-icon">
-              <Radio size={23} />
-            </span>
-            <div>
-              <strong>Try a connection interruption</strong>
-              <p className="muted">
-                See offline states, stale readings, and automatic connection
-                recovery.
-              </p>
+      {!/^AERIS-[A-F0-9]{8,12}$/.test(device.id) && (
+        <section className="card manage-pad">
+          <div className="manage-setting-row">
+            <div className="manage-inline">
+              <span className="manage-icon">
+                <Radio size={23} />
+              </span>
+              <div>
+                <strong>Try a connection interruption</strong>
+                <p className="muted">
+                  See offline states, stale readings, and automatic connection
+                  recovery.
+                </p>
+              </div>
             </div>
+            <button
+              className="button secondary"
+              disabled={connection === "reconnecting"}
+              onClick={simulateConnection}
+            >
+              {connection === "reconnecting"
+                ? "Reconnecting…"
+                : "Simulate disconnection"}
+            </button>
           </div>
-          <button
-            className="button secondary"
-            disabled={connection === "reconnecting"}
-            onClick={simulateConnection}
-          >
-            {connection === "reconnecting"
-              ? "Reconnecting…"
-              : "Simulate disconnection"}
-          </button>
-        </div>
-        <p className="manage-caption">
-          Devices shown here are registered to your Firebase account and stream
-          live readings from Firebase Realtime Database.
-        </p>
-      </section>
+          <p className="manage-caption">
+            Devices shown here are saved to your account and show live readings
+            from your device history.
+          </p>
+        </section>
+      )}
     </div>
   );
 }

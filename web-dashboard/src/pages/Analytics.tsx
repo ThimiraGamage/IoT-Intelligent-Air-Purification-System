@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   Area,
   AreaChart,
@@ -32,6 +33,7 @@ const metrics: Record<SensorKey, { label: string; unit: string }> = {
   pm1: { label: "PM1.0", unit: "µg/m³" },
   pm25: { label: "PM2.5", unit: "µg/m³" },
   pm10: { label: "PM10", unit: "µg/m³" },
+  tps: { label: "TPS", unit: "µm" },
   co2: { label: "CO₂", unit: "ppm" },
   tvoc: { label: "TVOC", unit: "ppb" },
   temperature: { label: "Temperature", unit: "°C" },
@@ -50,6 +52,7 @@ const numericKeys = [
   "pm1",
   "pm25",
   "pm10",
+  "tps",
   "co2",
   "tvoc",
   "temperature",
@@ -84,9 +87,27 @@ function bucketHistory(rows: HistoryPoint[], interval: number): PlotPoint[] {
 }
 
 export default function Analytics() {
-  const { history, device, notify } = useApp();
-  const [period, setPeriod] = useState<Period>("day");
-  const [metric, setMetric] = useState<SensorKey>("pm25");
+  const [searchParams] = useSearchParams();
+  const { history, device, notify, telemetrySource } = useApp();
+  const initialRange = searchParams.get("range");
+  const initialMetricParam = searchParams.get("metric") as SensorKey | null;
+  const [period, setPeriod] = useState<Period>(
+    initialRange === "7d"
+      ? "week"
+      : initialRange === "30d"
+        ? "month"
+        : "day",
+  );
+  const [metric, setMetric] = useState<SensorKey>(
+    initialMetricParam && initialMetricParam in metrics
+      ? initialMetricParam
+      : "pm25",
+  );
+  const scrollToHistory = () => {
+    document
+      .getElementById("history-table")
+      ?.scrollIntoView({ behavior: "smooth" });
+  };
   const [comparison, setComparison] = useState<SensorKey | "">("");
   const [startDate, setStartDate] = useState(() =>
     dayString(new Date(Date.now() - 6 * 86400000)),
@@ -133,10 +154,10 @@ export default function Analytics() {
   const values = filtered.map((row) => row[metric]);
   const stats = values.length
     ? {
-        average: values.reduce((sum, value) => sum + value, 0) / values.length,
-        minimum: Math.min(...values),
-        maximum: Math.max(...values),
-      }
+      average: values.reduce((sum, value) => sum + value, 0) / values.length,
+      minimum: Math.min(...values),
+      maximum: Math.max(...values),
+    }
     : null;
   const meta = metrics[metric];
   const compareMeta = comparison ? metrics[comparison] : null;
@@ -273,7 +294,7 @@ export default function Analytics() {
             <div>
               <p className="muted">{label}</p>
               <p className="analytics-stat-number">
-                {value === undefined ? "—" : value.toFixed(1)}
+                {value === undefined ? "—" : value.toFixed(2)}
                 <span>{meta.unit}</span>
               </p>
               <span className="analytics-stat-caption">
@@ -351,7 +372,20 @@ export default function Analytics() {
             </span>
           )}
         </div>
-        <div className="analytics-chart">
+        <div
+          className="analytics-chart"
+          role="button"
+          tabIndex={0}
+          title="Click to jump to readings history"
+          style={{ cursor: "pointer" }}
+          onClick={scrollToHistory}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              scrollToHistory();
+            }
+          }}
+        >
           {plotted.length ? (
             <ResponsiveContainer width="100%" height="100%" minWidth={0}>
               <AreaChart
@@ -416,7 +450,7 @@ export default function Analytics() {
                     new Date(Number(label)).toLocaleString()
                   }
                   formatter={(value, name) => [
-                    `${Number(value).toFixed(1)} ${name === meta.label ? meta.unit : (compareMeta?.unit ?? "")}`,
+                    `${Number(value).toFixed(2)} ${name === meta.label ? meta.unit : (compareMeta?.unit ?? "")}`,
                     name,
                   ]}
                   contentStyle={{
@@ -486,7 +520,20 @@ export default function Analytics() {
               <Activity size={20} />
             </span>
           </div>
-          <div className="analytics-aqi-chart">
+          <div
+            className="analytics-aqi-chart"
+            role="button"
+            tabIndex={0}
+            title="Click to jump to readings history"
+            style={{ cursor: "pointer" }}
+            onClick={scrollToHistory}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                scrollToHistory();
+              }
+            }}
+          >
             {plotted.length ? (
               <ResponsiveContainer width="100%" height="100%" minWidth={0}>
                 <LineChart
@@ -594,7 +641,7 @@ export default function Analytics() {
           </p>
         </section>
       </div>
-      <section className="card analytics-data">
+      <section className="card analytics-data" id="history-table">
         <div className="card-header">
           <div>
             <h2>The details behind your air</h2>
@@ -638,11 +685,13 @@ export default function Analytics() {
                       minute: "2-digit",
                     })}
                   </td>
-                  <td>{row[metric].toFixed(1)}</td>
-                  {comparison && <td>{row[comparison].toFixed(1)}</td>}
+                  <td>{row[metric].toFixed(2)}</td>
+                  {comparison && <td>{row[comparison].toFixed(2)}</td>}
                   <td>{Math.round(row.aqi)}</td>
                   <td>
-                    <span className="analytics-demo-tag">Simulated</span>
+                    <span className="analytics-demo-tag">
+                      {telemetrySource === "live" ? "Purifier" : "Preview"}
+                    </span>
                   </td>
                 </tr>
               ))}

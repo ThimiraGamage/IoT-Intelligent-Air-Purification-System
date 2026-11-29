@@ -40,6 +40,7 @@
 
 static const unsigned long SAMPLE_INTERVAL_MS = 5000;   // 5s live cadence (matches web UI)
 static const unsigned long HISTORY_INTERVAL_MS = 60000; // 60s history snapshot to RTDB
+static const unsigned long SPS30_CALIBRATION_MS = 15000; // 10s SPS30 fan clean + 5s stabilization
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 static const unsigned long WIFI_RETRY_MS = 20000;
 
@@ -57,6 +58,8 @@ static int16_t error;
 
 static bool sht41Available = false;
 static bool sps30Available = false;
+static bool sps30Calibrating = false;
+static unsigned long sps30CalibrationEndMs = 0;
 static bool sdCardReady = false;
 static bool ntpConfigured = false;
 
@@ -89,6 +92,11 @@ struct SensorSnapshot {
   float pm2p5To4p0;
   float pm4p0To10p0;
   float typicalParticleSize;
+
+  bool highHumiditySwelling;
+  float growthFactor;
+  float correctedPm25;
+  float correctedPm10;
 };
 
 static String generateDeviceSerial() {
@@ -216,6 +224,17 @@ static void startBleProvisioning() {
 
   bleAdvertising = true;
   Serial.printf("BLE Provisioning active: %s (S/N: %s)\n", bleName.c_str(), activeDeviceId.c_str());
+}
+
+static void stopBleProvisioning() {
+  if (!bleAdvertising) return;
+  BLEDevice::stopAdvertising();
+  BLEDevice::deinit(true);
+  pSerialChar = nullptr;
+  pWifiChar = nullptr;
+  pStatusChar = nullptr;
+  bleAdvertising = false;
+  Serial.printf("BLE stopped to free heap for TLS (%u bytes free).\n", ESP.getFreeHeap());
 }
 
 static String getIsoUtcTimestamp() {
@@ -371,10 +390,17 @@ static String buildFirebaseUrl(const String& path) {
 }
 
 static String buildLivePayload(const SensorSnapshot& s, unsigned long uptimeMs, const String& isoUtc) {
+  unsigned long calRemainingSec = 0;
+  if (sps30Calibrating && millis() < sps30CalibrationEndMs) {
+    calRemainingSec = (sps30CalibrationEndMs - millis() + 999) / 1000;
+  }
+
   String json = "{";
   json += "\"deviceId\":\"" + activeDeviceId + "\",";
   json += "\"serialNumber\":\"" + deviceSerial + "\",";
   json += "\"uptimeMs\":" + String(uptimeMs) + ",";
+  json += "\"calibrating\":" + String(sps30Calibrating ? "true" : "false") + ",";
+  json += "\"calibrationRemainingSec\":" + String(calRemainingSec) + ",";
   if (isoUtc.length() > 0) {
     json += "\"updatedAt\":\"" + isoUtc + "\",";
   }
@@ -393,6 +419,7 @@ static String buildLivePayload(const SensorSnapshot& s, unsigned long uptimeMs, 
   json += "\"pm1\":" + String(s.sps30Ok ? "true" : "false") + ",";
   json += "\"pm25\":" + String(s.sps30Ok ? "true" : "false") + ",";
   json += "\"pm10\":" + String(s.sps30Ok ? "true" : "false") + ",";
+  json += "\"tps\":" + String(s.sps30Ok ? "true" : "false") + ",";
   json += "\"temperature\":" + String(s.sht41Ok ? "true" : "false") + ",";
   json += "\"humidity\":" + String(s.sht41Ok ? "true" : "false") + ",";
   json += "\"co2\":false,";
@@ -402,6 +429,14 @@ static String buildLivePayload(const SensorSnapshot& s, unsigned long uptimeMs, 
   json += "\"sdCard\":{";
   json += "\"ready\":" + String(sdCardReady ? "true" : "false") + ",";
   json += "\"logFile\":\"" SD_LOG_PATH "\"";
+  json += "},";
+
+  json += "\"humidityCorrection\":{";
+  json += "\"active\":" + String(s.highHumiditySwelling ? "true" : "false") + ",";
+  json += "\"growthFactor\":" + String(s.growthFactor, 2) + ",";
+  json += "\"correctedPm25\":" + (s.sps30Ok ? String(s.correctedPm25, 2) : String("null")) + ",";
+  json += "\"correctedPm10\":" + (s.sps30Ok ? String(s.correctedPm10, 2) : String("null")) + ",";
+  json += "\"warning\":\"" + String(s.highHumiditySwelling ? "High Humidity Aerosol Swelling" : "") + "\"";
   json += "}";
 
   json += "}";
@@ -426,8 +461,9 @@ static void sendToFirebase(const String& method, const String& path, const Strin
   int httpCode = (method == "PUT") ? http.PUT(payload) : http.POST(payload);
   String response = http.getString();
   if (httpCode <= 0 || httpCode >= 400) {
-    Serial.printf("Firebase %s error (%d): %s | %s\n",
-                  method.c_str(), httpCode, http.errorToString(httpCode).c_str(), response.c_str());
+    Serial.printf("Firebase %s error (%d, free heap %u): %s | %s\n",
+                  method.c_str(), httpCode, ESP.getFreeHeap(),
+                  http.errorToString(httpCode).c_str(), response.c_str());
   } else {
     Serial.printf("Firebase %s OK (%d) -> %s\n", method.c_str(), httpCode, path.c_str());
   }
@@ -450,7 +486,17 @@ static SensorSnapshot readAllSensors() {
     }
   }
 
-  if (sps30Available) {
+  if (sps30Calibrating) {
+    if (millis() >= sps30CalibrationEndMs) {
+      sps30Calibrating = false;
+      Serial.println("SPS30 fan cleaning & stabilization complete.");
+    } else {
+      unsigned long rem = (sps30CalibrationEndMs - millis() + 999) / 1000;
+      Serial.printf("SPS30 cleaning & calibrating (%lu s remaining)...\n", rem);
+    }
+  }
+
+  if (sps30Available && !sps30Calibrating) {
     uint16_t dataReadyFlag = 0;
     error = sps30.readDataReadyFlag(dataReadyFlag);
     if (error != 0) {
@@ -482,6 +528,26 @@ static SensorSnapshot readAllSensors() {
     }
   }
 
+  // --- Dynamic κ-Köhler RH-Aware Hygroscopic Growth Correction ---
+  // GF(RH) = 1 + kappa * (aw / (1 - aw)), kappa = 0.15, aw = clamp(RH, 0, 98) / 100
+  s.growthFactor = 1.0f;
+  s.highHumiditySwelling = false;
+  if (s.sht41Ok && s.sps30Ok && s.humidity > 0.0f) {
+    float rhClamped = fminf(fmaxf(s.humidity, 0.0f), 98.0f);
+    float aw = rhClamped / 100.0f;
+    s.growthFactor = 1.0f + 0.15f * (aw / (1.0f - aw));
+    s.correctedPm25 = s.mc2p5 / s.growthFactor;
+    s.correctedPm10 = s.mc10p0 / s.growthFactor;
+    s.highHumiditySwelling = (s.growthFactor >= 1.45f);
+    if (s.highHumiditySwelling) {
+      Serial.printf("High Humidity Aerosol Swelling (RH %.2f%%, GF %.2f) -> Corrected PM2.5: %.2f ug/m3\n",
+                    s.humidity, s.growthFactor, s.correctedPm25);
+    }
+  } else {
+    s.correctedPm25 = s.mc2p5;
+    s.correctedPm10 = s.mc10p0;
+  }
+
   return s;
 }
 
@@ -493,6 +559,8 @@ static void handlePendingBleProvision() {
   if (connectSta(pendingSsid, pendingPass)) {
     saveWifiCredentials(pendingSsid, pendingPass);
     notifyBleStatus("CONNECTED|" + activeDeviceId + "|" + WiFi.localIP().toString());
+    delay(1500); // Allow browser to receive BLE notification before freeing BLE heap
+    stopBleProvisioning();
   } else {
     notifyBleStatus("FAILED");
     BLEDevice::startAdvertising();
@@ -504,13 +572,11 @@ static void checkWifiResetButton() {
     if (resetHoldStartMs == 0) {
       resetHoldStartMs = millis();
     } else if (millis() - resetHoldStartMs >= 3000) {
-      Serial.println("BOOT button held 3s: clearing saved Wi-Fi and starting BLE discovery...");
+      Serial.println("BOOT button held 3s: clearing saved Wi-Fi and restarting into BLE setup...");
       clearWifiCredentials();
       WiFi.disconnect(true);
-      ntpConfigured = false;
-      startBleProvisioning();
-      notifyBleStatus("READY|" + activeDeviceId);
-      resetHoldStartMs = 0;
+      delay(300);
+      ESP.restart();
     }
   } else {
     resetHoldStartMs = 0;
@@ -555,16 +621,27 @@ void setup() {
   } else {
     sps30Available = true;
     Serial.println("SPS30 ready.");
+    // Run built-in 10s high-speed fan cleaning on boot + 5s stabilization
+    error = sps30.startFanCleaning();
+    if (error != 0) {
+      Serial.print("SPS30 fan cleaning warning: ");
+      errorToString(error, errorMessage, sizeof(errorMessage));
+      Serial.println(errorMessage);
+      sps30Calibrating = false;
+    } else {
+      sps30Calibrating = true;
+      sps30CalibrationEndMs = millis() + SPS30_CALIBRATION_MS;
+      Serial.println("SPS30 fan cleaning started (15s calibrating window)...");
+    }
   }
 
   initSdCard();
 
-  // Always start BLE provisioning service so the web app can auto-discover this device,
-  // and connect to saved Wi-Fi if already provisioned.
+  // Connect to saved Wi-Fi first; only start BLE provisioning if Wi-Fi is not yet
+  // configured/connected so TLS (Firebase HTTPS) has full internal heap available.
   loadWifiCredentials();
-  startBleProvisioning();
-  if (connectSta(savedSsid, savedPass)) {
-    notifyBleStatus("CONNECTED|" + activeDeviceId + "|" + WiFi.localIP().toString());
+  if (!connectSta(savedSsid, savedPass)) {
+    startBleProvisioning();
   }
 
   Serial.println("Setup complete. Waiting for sensors to stabilize...\n");
@@ -586,13 +663,16 @@ void loop() {
   SensorSnapshot snapshot = readAllSensors();
   String isoUtc = getIsoUtcTimestamp();
 
-  logToSdCard(snapshot, now, isoUtc);
+  // Log completed readings to SD card once calibration completes
+  if (!sps30Calibrating) {
+    logToSdCard(snapshot, now, isoUtc);
+  }
 
   if (WiFi.status() == WL_CONNECTED) {
     String livePayload = buildLivePayload(snapshot, now, isoUtc);
     sendToFirebase("PUT", "/devices/" + activeDeviceId + "/live", livePayload);
 
-    if (now - lastHistoryMs >= HISTORY_INTERVAL_MS || lastHistoryMs == 0) {
+    if (!sps30Calibrating && (now - lastHistoryMs >= HISTORY_INTERVAL_MS || lastHistoryMs == 0)) {
       lastHistoryMs = now;
       sendToFirebase("POST", "/devices/" + activeDeviceId + "/history", livePayload);
     }

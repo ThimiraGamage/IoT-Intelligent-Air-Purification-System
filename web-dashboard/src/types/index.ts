@@ -1,5 +1,5 @@
 export type SensorKey =
-  "pm1" | "pm25" | "pm10" | "co2" | "tvoc" | "temperature" | "humidity";
+  "pm1" | "pm25" | "pm10" | "tps" | "co2" | "tvoc" | "temperature" | "humidity";
 export type Mode = "auto" | "manual" | "sleep" | "turbo" | "eco";
 export interface SensorReading {
   key: SensorKey;
@@ -9,6 +9,8 @@ export interface SensorReading {
   status: string;
   trend: number;
   available: boolean;
+  corrected?: boolean;
+  calibrating?: boolean;
   updatedAt: string;
   history: number[];
 }
@@ -17,6 +19,7 @@ export interface HistoryPoint {
   pm1: number;
   pm25: number;
   pm10: number;
+  tps: number;
   co2: number;
   tvoc: number;
   temperature: number;
@@ -77,6 +80,14 @@ export interface DeviceCommand {
   message: string;
   requestedAt: string;
 }
+export interface HumidityCorrection {
+  active: boolean;
+  highSwelling?: boolean;
+  growthFactor: number;
+  correctedPm25: number;
+  correctedPm10: number;
+  warning?: string;
+}
 export interface AppState {
   devices: Device[];
   selectedDeviceId: string;
@@ -88,6 +99,9 @@ export interface AppState {
   command: DeviceCommand | null;
   connection: "connected" | "reconnecting" | "offline";
   telemetrySource: "demo" | "live";
+  calibrating?: boolean;
+  calibrationRemainingSec?: number;
+  humidityCorrection: HumidityCorrection | null;
   lastUpdated: string;
   toast: string | null;
 }
@@ -96,6 +110,7 @@ export interface AppActions {
   sendCommand: (patch: Partial<Device>) => void;
   updateDevice: (id: string, patch: Partial<Device>) => void;
   addDevice: (name: string, room: string, serialNumber?: string) => void;
+  removeDevice: (id: string) => void;
   markRead: (id?: string) => void;
   deleteNotification: (id: string) => void;
   addRule: (rule: Omit<AutomationRule, "id">) => void;

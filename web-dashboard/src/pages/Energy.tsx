@@ -1,4 +1,4 @@
-﻿import { useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import {
   ResponsiveContainer,
   BarChart,
@@ -39,6 +39,7 @@ export default function Energy() {
   const [tariff, setTariff] = useState(settings.tariff);
   const [currency, setCurrency] = useState(settings.currency);
   const [saved, setSaved] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const now = new Date(lastUpdated).getTime();
   const todayStart = new Date(now).setHours(0, 0, 0, 0);
   const day = consumption(history, todayStart);
@@ -83,7 +84,13 @@ export default function Energy() {
         eyebrow="A LIGHTER FOOTPRINT"
         title="Good air. Thoughtful energy."
         description="Understand your purifier’s estimated energy use, one day at a time."
-        action={<span className="badge green">Simulated energy readings</span>}
+        action={
+          <span className={`badge ${device.online && history.length ? "green" : "amber"}`}>
+            {device.online && history.length
+              ? "Estimated from device usage"
+              : "Offline · No power data"}
+          </span>
+        }
       />
       <div className="grid-3">
         <section className="card manage-energy-stat">
@@ -145,8 +152,18 @@ export default function Energy() {
         </div>
         <div
           className="manage-energy-chart"
-          role="img"
-          aria-label={`Simulated daily energy usage over the last ${count} days`}
+          role="button"
+          tabIndex={0}
+          title="Click to view daily energy history"
+          style={{ cursor: "pointer" }}
+          aria-label={`Daily energy usage over the last ${count} days. Click to toggle history table.`}
+          onClick={() => setShowHistory(!showHistory)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              setShowHistory(!showHistory);
+            }
+          }}
         >
           <ResponsiveContainer width="100%" height="100%">
             <BarChart
@@ -197,9 +214,31 @@ export default function Energy() {
           </ResponsiveContainer>
         </div>
         <p className="manage-caption">
-          kWh integrated from simulated power samples. No calibrated power meter
-          is connected.
+          Click the chart above to {showHistory ? "hide" : "view"} daily energy
+          history.
         </p>
+        {showHistory && (
+          <div className="manage-table-wrap" style={{ marginTop: "0.75rem" }}>
+            <table className="manage-table">
+              <thead>
+                <tr>
+                  <th scope="col">Date</th>
+                  <th scope="col">Estimated usage (kWh)</th>
+                  <th scope="col">Estimated cost ({settings.currency})</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...chart].reverse().map((row) => (
+                  <tr key={row.date}>
+                    <td>{row.date}</td>
+                    <td>{row.energy.toFixed(3)}</td>
+                    <td>{(row.energy * settings.tariff).toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
       <div className="grid-2">
         <section className="card manage-pad">

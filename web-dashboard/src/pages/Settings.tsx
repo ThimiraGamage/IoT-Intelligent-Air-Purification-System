@@ -107,8 +107,7 @@ export default function Settings() {
             </div>
           </form>
           <p className="manage-caption">
-            Profile and device preferences are saved to your Firebase account
-            when signed in.
+            Your profile and preferences are saved to your account.
           </p>
         </section>
         <section className="card manage-pad">
@@ -221,7 +220,7 @@ export default function Settings() {
           </SettingRow>
           <SettingRow
             title="Account"
-            description="Sign in, create an account, or manage your Firebase session."
+            description="Sign in, create an account, or manage your session."
           >
             <Link className="button secondary small" to="/login">
               <Smartphone size={15} />
@@ -242,8 +241,8 @@ export default function Settings() {
             </Link>
           </div>
           <p className="manage-caption">
-            Your account settings and registered purifiers sync via Firebase
-            Authentication and Realtime Database.
+            Your settings and connected purifiers are synced automatically across
+            your devices.
           </p>
         </section>
       </div>

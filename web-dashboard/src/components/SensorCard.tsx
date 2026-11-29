@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import { Area, AreaChart, ResponsiveContainer } from "recharts";
 import {
   ArrowDownRight,
@@ -7,12 +8,14 @@ import {
   Wind,
   Cloud,
   Activity,
+  CircleDot,
 } from "lucide-react";
 import type { SensorReading } from "../types";
 const icons = {
   pm1: Wind,
   pm25: Wind,
   pm10: Wind,
+  tps: CircleDot,
   co2: Cloud,
   tvoc: Activity,
   temperature: Thermometer,
@@ -29,30 +32,45 @@ export default function SensorCard({
   stale?: boolean;
   live?: boolean;
 }) {
+  const navigate = useNavigate();
   const Icon = icons[reading.key];
+  const openHistory = () => navigate(`/analytics?metric=${reading.key}`);
   return (
-    <article className={`card sensor-card ${detailed ? "detailed" : ""}`}>
+    <article
+      className={`card sensor-card ${detailed ? "detailed" : ""}`}
+      role="button"
+      tabIndex={0}
+      title={`View ${reading.label} history`}
+      style={{ cursor: "pointer" }}
+      onClick={openHistory}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openHistory();
+        }
+      }}
+    >
       <div className="sensor-top">
         <span className="sensor-label">
           <Icon size={16} />
           {reading.label}
         </span>
-        <span className={`sensor-state ${stale ? "amber" : ""}`}>
+        <span className={`sensor-state ${stale || reading.calibrating ? "amber" : ""}`}>
           {stale
             ? "Stale"
-            : !reading.available
-              ? "Unavailable"
-              : reading.status}
+            : reading.calibrating
+              ? "Calibrating"
+              : !reading.available
+                ? "Unavailable"
+                : reading.corrected
+                  ? `${reading.status} · RH-Corrected`
+                  : reading.status}
         </span>
       </div>
       <div className="sensor-body">
         <div>
           <strong>
-            {reading.available
-              ? reading.value.toFixed(
-                  reading.key === "co2" || reading.key === "humidity" ? 0 : 1,
-                )
-              : "—"}
+            {reading.available ? reading.value.toFixed(2) : "—"}
           </strong>
           <span>{reading.unit}</span>
         </div>
@@ -96,11 +114,15 @@ export default function SensorCard({
           <span className={`status-dot ${stale ? "offline" : ""}`} />
           {stale
             ? "Disconnected · last reading retained"
-            : reading.available
-              ? live
-                ? "Live sensor connected"
-                : "Simulated sensor connected"
-              : "Sensor not integrated"}
+            : reading.calibrating
+              ? "Cleaning & calibrating sensor"
+              : reading.available
+                ? reading.corrected
+                  ? "RH-Corrected · Live sensor connected"
+                  : live
+                    ? "Live sensor connected"
+                    : "Simulated sensor connected"
+                : "Sensor not integrated"}
         </div>
       )}
     </article>

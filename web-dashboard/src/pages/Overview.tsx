@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
   Activity,
@@ -26,6 +26,7 @@ import TrendChart from "../components/TrendChart";
 import type { Mode } from "../types";
 
 export default function Overview() {
+  const navigate = useNavigate();
   const app = useApp();
   const [range, setRange] = useState("24h");
   const [metric, setMetric] = useState<"aqi" | "pm25" | "co2">("aqi");
@@ -43,7 +44,7 @@ export default function Overview() {
       (p) =>
         Date.parse(p.timestamp) >=
         Date.parse(app.lastUpdated) -
-          (range === "24h" ? 24 : range === "7d" ? 168 : 720) * 3600000,
+        (range === "24h" ? 24 : range === "7d" ? 168 : 720) * 3600000,
     )
     .filter(
       (_, index, array) =>
@@ -62,12 +63,12 @@ export default function Overview() {
   const selectedSensors = (
     availableSensors.length > 0
       ? [...availableSensors].sort(
-          (a, b) =>
-            preferredOrder.indexOf(a.key) - preferredOrder.indexOf(b.key),
-        )
+        (a, b) =>
+          preferredOrder.indexOf(a.key) - preferredOrder.indexOf(b.key),
+      )
       : app.readings.filter((r) =>
-          ["pm25", "co2", "temperature", "humidity"].includes(r.key),
-        )
+        ["pm25", "co2", "temperature", "humidity"].includes(r.key),
+      )
   ).slice(0, 4);
   const modes: { value: Mode; label: string; icon: typeof Leaf }[] = [
     { value: "auto", label: "Auto", icon: Sparkles },
@@ -191,12 +192,42 @@ export default function Overview() {
         <section className="card air-quality-card">
           <div className="card-header">
             <h2>Air quality, at a glance</h2>
-            <span className="live-pill">
-              <span />
-              {d.online ? "Live" : "Stale"}
-            </span>
+            <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }}>
+              {app.calibrating && d.online && app.connection === "connected" && (
+                <span className="badge amber">
+                  Calibrating
+                  {app.calibrationRemainingSec
+                    ? ` (${app.calibrationRemainingSec}s)`
+                    : "…"}
+                </span>
+              )}
+              {app.humidityCorrection?.active &&
+                !app.calibrating &&
+                d.online &&
+                app.connection === "connected" && (
+                  <span className="badge amber">RH-Corrected</span>
+                )}
+              <span className="live-pill">
+                <span />
+                {!d.online
+                  ? "Stale"
+                  : app.calibrating
+                    ? "Calibrating"
+                    : "Live"}
+              </span>
+            </div>
           </div>
-          <AqiRing value={app.aqi} />
+          <AqiRing
+            value={app.aqi}
+            calibrating={Boolean(
+              app.calibrating && d.online && app.connection === "connected",
+            )}
+            unavailable={
+              !d.online ||
+              app.connection !== "connected" ||
+              app.history.length === 0
+            }
+          />
           <h3>
             {app.aqi <= 50
               ? "Your air feels good."
@@ -290,15 +321,35 @@ export default function Overview() {
               <option value="co2">CO₂</option>
             </select>
           </div>
-          <TrendChart data={chartData} dataKey={metric} />
+          <div
+            role="button"
+            tabIndex={0}
+            title="Click to view full history"
+            style={{ cursor: "pointer" }}
+            onClick={() =>
+              navigate(
+                `/analytics?metric=${metric === "aqi" ? "pm25" : metric}&range=${range}`,
+              )
+            }
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                navigate(
+                  `/analytics?metric=${metric === "aqi" ? "pm25" : metric}&range=${range}`,
+                );
+              }
+            }}
+          >
+            <TrendChart data={chartData} dataKey={metric} />
+          </div>
           <div className="chart-note">
             <Leaf size={13} />
             <span>
               {metric === "aqi"
                 ? "Every reading tells a story. Your purifier helps keep it a good one."
                 : app.telemetrySource === "live"
-                  ? "Live ESP32 readings update every 5 seconds."
-                  : "Waiting for live ESP32 readings."}
+                  ? "Live readings from your purifier update every 5 seconds."
+                  : "Waiting for live readings from your purifier."}
             </span>
             <Link to="/analytics">
               Explore analytics

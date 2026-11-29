@@ -19,6 +19,7 @@ import {
   onValue,
   push,
   ref,
+  remove,
   set,
   update,
   type Database,
@@ -212,6 +213,69 @@ export async function saveUserProfileInRtdb(
     ...profile,
     updatedAt: new Date().toISOString(),
   });
+}
+
+export interface DeviceOwnerRecord {
+  uid: string;
+  email?: string;
+  boundAt?: string;
+}
+
+export async function checkDeviceBinding(
+  serialNumber: string,
+  currentUid?: string,
+): Promise<{ bound: boolean; ownedByCurrentUser: boolean; ownerEmail?: string }> {
+  if (!rtdb) {
+    return { bound: false, ownedByCurrentUser: false };
+  }
+  const snapshot = await get(ref(rtdb, `devices/${serialNumber}/owner`));
+  if (!snapshot.exists()) {
+    return { bound: false, ownedByCurrentUser: false };
+  }
+  const owner = snapshot.val() as DeviceOwnerRecord;
+  return {
+    bound: Boolean(owner?.uid),
+    ownedByCurrentUser: Boolean(currentUid && owner?.uid === currentUid),
+    ownerEmail: owner?.email,
+  };
+}
+
+export async function claimDeviceInRtdb(
+  uid: string,
+  email: string,
+  device: UserRegisteredDevice,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!rtdb) return { ok: true };
+  const binding = await checkDeviceBinding(device.id, uid);
+  if (binding.bound && !binding.ownedByCurrentUser) {
+    return {
+      ok: false,
+      reason: `Purifier ${device.id} is already bound to another account${binding.ownerEmail ? ` (${binding.ownerEmail})` : ""}.`,
+    };
+  }
+  const now = new Date().toISOString();
+  await update(ref(rtdb, `devices/${device.id}/owner`), {
+    uid,
+    email,
+    boundAt: now,
+  });
+  await registerUserDeviceInRtdb(uid, {
+    ...device,
+    registeredAt: device.registeredAt ?? now,
+  });
+  return { ok: true };
+}
+
+export async function removeDeviceInRtdb(
+  uid: string,
+  deviceId: string,
+): Promise<void> {
+  if (!rtdb) return;
+  await remove(ref(rtdb, `users/${uid}/devices/${deviceId}`));
+  const binding = await checkDeviceBinding(deviceId, uid);
+  if (binding.ownedByCurrentUser) {
+    await remove(ref(rtdb, `devices/${deviceId}/owner`));
+  }
 }
 
 export async function registerUserDeviceInRtdb(

@@ -227,10 +227,12 @@ export default function Layout() {
             <span className="demo-badge">
               <span />
               {!currentUser
-                ? "Presentation · Simulated"
-                : app.telemetrySource === "live"
-                  ? "Live ESP32"
-                  : "Waiting for ESP32"}
+                ? "Presentation preview"
+                : app.calibrating && app.device.online
+                  ? "Calibrating sensor"
+                  : app.telemetrySource === "live"
+                    ? "Purifier is online"
+                    : "Waiting for purifier"}
             </span>
             <button
               className="icon-button theme-toggle"
@@ -278,8 +280,10 @@ export default function Layout() {
             <WifiOff size={16} />
             {app.connection === "reconnecting"
               ? "Reconnecting to your purifier…"
-              : "Purifier disconnected. Displaying the last known readings."}
-            <button onClick={app.simulateConnection}>Reconnect</button>
+              : "Purifier disconnected. Waiting for live readings."}
+            {!/^AERIS-[A-F0-9]{8,12}$/.test(app.device.id) && (
+              <button onClick={app.simulateConnection}>Reconnect</button>
+            )}
           </div>
         )}
         <main id="main-content" className="main-content">
@@ -290,8 +294,8 @@ export default function Layout() {
           <span>
             <ShieldCheck size={13} />{" "}
             {app.telemetrySource === "live"
-              ? "Live telemetry · Firebase RTDB"
-              : "Connected · Firebase RTDB"}
+              ? "Live readings · From your purifier"
+              : "Connected · Aeris"}
           </span>
         </footer>
       </div>

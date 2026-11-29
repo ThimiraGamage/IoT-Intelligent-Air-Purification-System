@@ -10,9 +10,11 @@ import type {
   Settings,
 } from "../types";
 import { calculateAqi } from "../utils/aqi";
+import { computeDynamicHumidityCorrection } from "../utils/humidity";
 import {
   isFirebaseConfigured,
   registerUserDeviceInRtdb,
+  removeDeviceInRtdb,
   saveUserProfileInRtdb,
   saveUserSettingsInRtdb,
   subscribeAuthState,
@@ -89,6 +91,9 @@ export class DemoAirService implements AirService, AppActions {
   private deletedIds: string[] = [];
   private readonly storage: StorageLike | undefined;
   private liveDevices = new Set<string>();
+  private lastLiveAt = new Map<string, number>();
+  private lastLiveSignature = new Map<string, string>();
+  private liveCalibrating = new Map<string, number | null>();
   private liveAvailability = new Map<string, Partial<Record<SensorKey, boolean>>>();
   private rtdbUnsubs = new Map<string, () => void>();
   private currentUid: string | null = null;
@@ -174,6 +179,7 @@ export class DemoAirService implements AirService, AppActions {
       command: null,
       connection: selected.online ? "connected" : "offline",
       telemetrySource: "demo",
+      humidityCorrection: null,
       lastUpdated: history[history.length - 1].timestamp,
       toast: null,
     };
@@ -272,7 +278,12 @@ export class DemoAirService implements AirService, AppActions {
             });
             for (const d of nextDevices) {
               if (!this.histories.has(d.id)) {
-                this.histories.set(d.id, createHistory(d.id));
+                this.histories.set(
+                  d.id,
+                  /^AERIS-[A-F0-9]{8,12}$/.test(d.id)
+                    ? []
+                    : createHistory(d.id),
+                );
               }
               this.subscribeDeviceRtdb(d.id);
             }
@@ -294,10 +305,10 @@ export class DemoAirService implements AirService, AppActions {
                 history: nextHistory,
                 readings: nextSelected
                   ? readingsFromHistory(
-                      nextHistory,
-                      nextSelected.online,
-                      this.liveAvailability.get(nextSelected.id),
-                    )
+                    nextHistory,
+                    nextSelected.online,
+                    this.liveAvailability.get(nextSelected.id),
+                  )
                   : readingsFromHistory(nextHistory, false),
               },
               true,
@@ -385,17 +396,52 @@ export class DemoAirService implements AirService, AppActions {
     try {
       const unsub = subscribeRtdbValue<{
         updatedAt?: string;
-        sensors?: Partial<Record<SensorKey, number | null>>;
+        uptimeMs?: number;
+        calibrating?: boolean;
+        calibrationRemainingSec?: number;
+        sensors?: Partial<Record<SensorKey | "typicalParticleSize", number | null>>;
         available?: Partial<Record<SensorKey, boolean>>;
+        humidityCorrection?: {
+          active?: boolean;
+          growthFactor?: number;
+          correctedPm25?: number | null;
+          correctedPm10?: number | null;
+          warning?: string;
+        };
       }>(
         `devices/${deviceId}/live`,
         (payload) => {
           if (!payload || typeof payload !== "object" || !payload.sensors) return;
           const sensors = payload.sensors;
+          const isCalibrating = Boolean(payload.calibrating);
+          const calRemaining =
+            typeof payload.calibrationRemainingSec === "number"
+              ? payload.calibrationRemainingSec
+              : 0;
+          const tpsVal =
+            typeof sensors.typicalParticleSize === "number"
+              ? sensors.typicalParticleSize
+              : typeof sensors.tps === "number"
+                ? sensors.tps
+                : undefined;
+          const signature = `${payload.updatedAt ?? ""}|${payload.uptimeMs ?? ""}|${isCalibrating ? "cal" : "run"}|${sensors.pm25 ?? ""}|${sensors.temperature ?? ""}`;
+          const prevSignature = this.lastLiveSignature.get(deviceId);
+          this.lastLiveSignature.set(deviceId, signature);
+
+          const parsedUpdatedAt =
+            typeof payload.updatedAt === "string"
+              ? Date.parse(payload.updatedAt)
+              : NaN;
+          const isStaleInitialSnapshot =
+            !prevSignature &&
+            Number.isFinite(parsedUpdatedAt) &&
+            Date.now() - parsedUpdatedAt > 25000;
+
           const availability: Partial<Record<SensorKey, boolean>> = {
             pm1: payload.available?.pm1 ?? typeof sensors.pm1 === "number",
             pm25: payload.available?.pm25 ?? typeof sensors.pm25 === "number",
             pm10: payload.available?.pm10 ?? typeof sensors.pm10 === "number",
+            tps: payload.available?.tps ?? typeof tpsVal === "number",
             co2: payload.available?.co2 ?? typeof sensors.co2 === "number",
             tvoc: payload.available?.tvoc ?? typeof sensors.tvoc === "number",
             temperature:
@@ -404,13 +450,27 @@ export class DemoAirService implements AirService, AppActions {
             humidity:
               payload.available?.humidity ?? typeof sensors.humidity === "number",
           };
-          const pm25 = typeof sensors.pm25 === "number" ? sensors.pm25 : 0;
-          const pm10 = typeof sensors.pm10 === "number" ? sensors.pm10 : 0;
-          const timestamp =
-            typeof payload.updatedAt === "string" &&
-              Number.isFinite(Date.parse(payload.updatedAt))
-              ? payload.updatedAt
-              : new Date().toISOString();
+          const rawPm1 = typeof sensors.pm1 === "number" ? sensors.pm1 : 0;
+          const rawPm25 = typeof sensors.pm25 === "number" ? sensors.pm25 : 0;
+          const rawPm10 = typeof sensors.pm10 === "number" ? sensors.pm10 : 0;
+          const rawHumidity =
+            typeof sensors.humidity === "number" ? sensors.humidity : 0;
+
+          const correction = computeDynamicHumidityCorrection({
+            humidity: rawHumidity,
+            pm1: rawPm1,
+            pm25: rawPm25,
+            pm10: rawPm10,
+            humidityAvailable: Boolean(availability.humidity),
+            pmAvailable: Boolean(availability.pm25),
+            override: payload.humidityCorrection,
+          });
+          const { pm1, pm25, pm10, humidityCorrection } = correction;
+          const rhSwellingActive = correction.active;
+
+          const timestamp = Number.isFinite(parsedUpdatedAt)
+            ? payload.updatedAt!
+            : new Date().toISOString();
           const device = this.state.devices.find((d) => d.id === deviceId);
           if (!device) return;
           const fan =
@@ -421,15 +481,15 @@ export class DemoAirService implements AirService, AppActions {
                 : device.fanSpeed;
           const point: HistoryPoint = {
             timestamp,
-            pm1: typeof sensors.pm1 === "number" ? sensors.pm1 : 0,
+            pm1,
             pm25,
             pm10,
+            tps: tpsVal ?? 0,
             co2: typeof sensors.co2 === "number" ? sensors.co2 : 0,
             tvoc: typeof sensors.tvoc === "number" ? sensors.tvoc : 0,
             temperature:
               typeof sensors.temperature === "number" ? sensors.temperature : 0,
-            humidity:
-              typeof sensors.humidity === "number" ? sensors.humidity : 0,
+            humidity: rawHumidity,
             aqi: calculateAqi(pm25, pm10),
             power: device.power
               ? Math.round((5 + fan * 5.4 + (device.uv ? 3 : 0)) * 10) / 10
@@ -437,27 +497,78 @@ export class DemoAirService implements AirService, AppActions {
           };
           this.liveDevices.add(deviceId);
           this.liveAvailability.set(deviceId, availability);
-          const history = [...(this.histories.get(deviceId) ?? []), point].slice(
-            -2200,
-          );
+          if (isCalibrating && !isStaleInitialSnapshot) {
+            this.liveCalibrating.set(deviceId, calRemaining);
+          } else {
+            this.liveCalibrating.delete(deviceId);
+          }
+          if (!isStaleInitialSnapshot) {
+            this.lastLiveAt.set(deviceId, Date.now());
+          }
+          const isOnlineNow = !isStaleInitialSnapshot;
+          const existingHistory = this.histories.get(deviceId) ?? [];
+          // During SPS30 boot fan cleaning/calibration, keep particulate history free of 0 placeholder points
+          const history =
+            isCalibrating && !availability.pm25
+              ? existingHistory
+              : [...existingHistory, point].slice(-2200);
           this.histories.set(deviceId, history);
-          const devices = this.state.devices.map((d) =>
-            d.id === deviceId ? { ...d, online: true } : d,
-          );
+
+          const correctedKeys: SensorKey[] | undefined = rhSwellingActive
+            ? ["pm1", "pm25", "pm10"]
+            : undefined;
+          const calibratingKeys: SensorKey[] | undefined =
+            isCalibrating && isOnlineNow
+              ? ["pm1", "pm25", "pm10", "tps"]
+              : undefined;
+
+          const devices = this.state.devices.map((d) => {
+            if (d.id !== deviceId) return d;
+            const nextOnline = isOnlineNow;
+            if (nextOnline && !isCalibrating && d.mode === "auto") {
+              const autoFan =
+                pm25 <= 9 ? 1 : pm25 <= 25 ? 2 : pm25 <= 50 ? 3 : 5;
+              return { ...d, online: nextOnline, fanSpeed: autoFan };
+            }
+            return { ...d, online: nextOnline };
+          });
           if (deviceId === this.state.selectedDeviceId) {
             this.emit({
               devices,
               history,
-              readings: readingsFromHistory(history, true, availability),
+              readings: readingsFromHistory(
+                history,
+                isOnlineNow,
+                availability,
+                correctedKeys,
+                calibratingKeys,
+              ),
               telemetrySource: "live",
-              connection: "connected",
+              calibrating: isCalibrating && isOnlineNow,
+              calibrationRemainingSec: calRemaining,
+              humidityCorrection,
+              connection: isOnlineNow ? "connected" : "offline",
               lastUpdated: timestamp,
             });
-            this.evaluateRules(
-              devices.find((d) => d.id === deviceId)!,
-              point,
-              Date.now(),
-            );
+            if (isOnlineNow && !isCalibrating) {
+              if (correction.highSwelling) {
+                const rhKey = `${deviceId}:rh-swelling`;
+                if (Date.now() - (this.cooldown.get(rhKey) ?? 0) > 15 * 60000) {
+                  this.cooldown.set(rhKey, Date.now());
+                  this.addNotification(
+                    "High Humidity Aerosol Swelling",
+                    `Humidity is ${point.humidity.toFixed(2)}% (growth factor ${humidityCorrection?.growthFactor.toFixed(2)}×). Displaying RH-corrected particulate readings (PM2.5: ${pm25.toFixed(2)} µg/m³).`,
+                    "warning",
+                    "air-quality",
+                  );
+                }
+              }
+              this.evaluateRules(
+                devices.find((d) => d.id === deviceId)!,
+                point,
+                Date.now(),
+              );
+            }
           } else {
             this.emit({ devices });
           }
@@ -477,22 +588,35 @@ export class DemoAirService implements AirService, AppActions {
     this.ticks++;
     const now = Date.now();
     const devices = this.state.devices.map((device) => {
+      const lastLive = this.lastLiveAt.get(device.id);
+      if (
+        /^AERIS-[A-F0-9]{8,12}$/.test(device.id) &&
+        lastLive !== undefined &&
+        now - lastLive > 20000
+      ) {
+        return { ...device, online: false };
+      }
       if (!device.online || !device.power) return device;
       const next = {
         ...device,
         operatingHours: device.operatingHours + 5 / 3600,
       };
       if (next.mode === "auto") {
-        const history = this.histories.get(device.id)!;
-        const particles = history[history.length - 1].pm25;
-        next.fanSpeed =
-          particles <= 9 ? 1 : particles <= 25 ? 2 : particles <= 50 ? 3 : 5;
+        const history = this.histories.get(device.id);
+        const latestPoint = history?.[history.length - 1];
+        if (latestPoint) {
+          const particles = latestPoint.pm25;
+          next.fanSpeed =
+            particles <= 9 ? 1 : particles <= 25 ? 2 : particles <= 50 ? 3 : 5;
+        }
       }
       return next;
     });
     for (const device of devices) {
       if (
+        this.currentUid !== null ||
         !device.online ||
+        /^AERIS-[A-F0-9]{8,12}$/.test(device.id) ||
         this.liveDevices.has(device.id) ||
         (device.id === this.state.selectedDeviceId &&
           this.state.connection !== "connected")
@@ -522,20 +646,29 @@ export class DemoAirService implements AirService, AppActions {
       (device) => device.id === this.state.selectedDeviceId,
     );
     if (!selected) return;
-    const history = this.histories.get(selected.id)!;
+    const history = this.histories.get(selected.id) ?? [];
     const latest = history[history.length - 1];
+    const isOnline = selected.online && (this.currentUid !== null || this.state.connection === "connected");
     this.emit({
       devices,
       history,
       readings: readingsFromHistory(
         history,
-        selected.online && this.state.connection === "connected",
+        isOnline,
         this.liveAvailability.get(selected.id),
       ),
-      telemetrySource: this.liveDevices.has(selected.id) ? "live" : "demo",
-      lastUpdated: latest.timestamp,
+      connection: selected.online
+        ? this.state.connection === "reconnecting"
+          ? "reconnecting"
+          : "connected"
+        : "offline",
+      telemetrySource:
+        this.currentUid !== null || this.liveDevices.has(selected.id)
+          ? "live"
+          : "demo",
+      lastUpdated: latest?.timestamp ?? this.state.lastUpdated,
     });
-    this.evaluateRules(selected, latest, now);
+    if (latest) this.evaluateRules(selected, latest, now);
   };
 
   private evaluateRules(device: Device, latest: HistoryPoint, now: number) {
@@ -578,7 +711,8 @@ export class DemoAirService implements AirService, AppActions {
           this.liveAvailability.get(deviceId),
         ),
         telemetrySource: this.liveDevices.has(deviceId) ? "live" : "demo",
-        lastUpdated: history[history.length - 1].timestamp,
+        lastUpdated:
+          history[history.length - 1]?.timestamp ?? this.state.lastUpdated,
         connection: device.online
           ? "connected"
           : this.recoveringDevices.has(deviceId)
@@ -740,10 +874,14 @@ export class DemoAirService implements AirService, AppActions {
       id: isHardwareSerial ? normalizedSerial : id(),
       name: name.trim().slice(0, 60),
       room: room.trim().slice(0, 60),
+      online: !isHardwareSerial,
       operatingHours: 0,
       filterLife: 100,
     };
-    this.histories.set(device.id, createHistory(device.id));
+    this.histories.set(
+      device.id,
+      isHardwareSerial ? [] : createHistory(device.id),
+    );
     this.emit({ devices: [...this.state.devices, device] }, true);
     if (isHardwareSerial && isFirebaseConfigured) {
       this.subscribeDeviceRtdb(device.id);
@@ -751,9 +889,62 @@ export class DemoAirService implements AirService, AppActions {
     this.selectDevice(device.id);
     this.notify(
       isHardwareSerial
-        ? `ESP32 device ${device.id} paired.`
+        ? `Purifier ${device.id} paired.`
         : "Demo pairing complete. No Wi-Fi credentials were requested or stored.",
     );
+  };
+  removeDevice = (deviceId: string) => {
+    const target = this.state.devices.find((d) => d.id === deviceId);
+    if (!target) return;
+    this.rtdbUnsubs.get(deviceId)?.();
+    this.rtdbUnsubs.delete(deviceId);
+    this.histories.delete(deviceId);
+    this.liveDevices.delete(deviceId);
+    this.liveAvailability.delete(deviceId);
+    this.deviceCommands.delete(deviceId);
+    this.recoveringDevices.delete(deviceId);
+
+    const devices = this.state.devices.filter((d) => d.id !== deviceId);
+    const nextSelectedId =
+      this.state.selectedDeviceId === deviceId
+        ? (devices[0]?.id ?? "")
+        : this.state.selectedDeviceId;
+    const nextHistory = nextSelectedId
+      ? (this.histories.get(nextSelectedId) ?? [])
+      : [];
+    const nextSelected = devices.find((d) => d.id === nextSelectedId);
+
+    this.emit(
+      {
+        devices,
+        selectedDeviceId: nextSelectedId,
+        history: nextHistory,
+        readings: nextSelected
+          ? readingsFromHistory(
+              nextHistory,
+              nextSelected.online,
+              this.liveAvailability.get(nextSelected.id),
+            )
+          : readingsFromHistory([], false),
+        telemetrySource:
+          nextSelectedId && this.liveDevices.has(nextSelectedId)
+            ? "live"
+            : "demo",
+        connection: nextSelected?.online ? "connected" : "offline",
+        command: nextSelectedId
+          ? (this.deviceCommands.get(nextSelectedId) ?? null)
+          : null,
+        lastUpdated:
+          nextHistory[nextHistory.length - 1]?.timestamp ??
+          this.state.lastUpdated,
+      },
+      true,
+    );
+
+    if (this.currentUid && /^AERIS-[A-F0-9]{8,12}$/.test(deviceId)) {
+      void removeDeviceInRtdb(this.currentUid, deviceId).catch(() => {});
+    }
+    this.notify(`${target.name} removed.`);
   };
   markRead = (notificationId?: string) =>
     this.emit(
@@ -840,6 +1031,7 @@ export class DemoAirService implements AirService, AppActions {
   };
   simulateConnection = () => {
     const deviceId = this.state.selectedDeviceId;
+    if (/^AERIS-[A-F0-9]{8,12}$/.test(deviceId)) return;
     if (this.recoveringDevices.has(deviceId)) return;
     this.recoveringDevices.add(deviceId);
     const original = this.selected();

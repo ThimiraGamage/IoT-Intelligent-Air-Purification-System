@@ -65,7 +65,7 @@ export default function TrendChart({
             }}
             labelFormatter={(v) => new Date(String(v)).toLocaleString()}
             formatter={(v) => [
-              `${Number(v).toFixed(dataKey === "pm25" ? 1 : 0)}${dataKey === "pm25" ? " µg/m³" : dataKey === "co2" ? " ppm" : ""}`,
+              `${Number(v).toFixed(dataKey === "aqi" ? 0 : 2)}${dataKey === "pm25" ? " µg/m³" : dataKey === "co2" ? " ppm" : ""}`,
               dataKey === "aqi"
                 ? "Demo AQI"
                 : dataKey === "pm25"
