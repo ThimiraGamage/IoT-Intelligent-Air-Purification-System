@@ -55,6 +55,7 @@ export const initialSettings: Settings = {
   notifications: true,
   emailNotifications: false,
   analyticsConsent: false,
+  rhCorrectionEnabled: true,
 };
 export const initialRules: AutomationRule[] = [
   {

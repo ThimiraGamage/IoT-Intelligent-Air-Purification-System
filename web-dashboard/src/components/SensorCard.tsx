@@ -10,6 +10,7 @@ import {
   Activity,
   CircleDot,
 } from "lucide-react";
+import { useApp } from "../hooks/useApp";
 import type { SensorReading } from "../types";
 const icons = {
   pm1: Wind,
@@ -33,6 +34,8 @@ export default function SensorCard({
   live?: boolean;
 }) {
   const navigate = useNavigate();
+  const { settings, updateSettings, notify } = useApp();
+  const rhCorrectionOn = settings.rhCorrectionEnabled !== false;
   const Icon = icons[reading.key];
   const openHistory = () => navigate(`/analytics?metric=${reading.key}`);
   return (
@@ -99,6 +102,34 @@ export default function SensorCard({
           )}{" "}
           {Math.abs(reading.trend).toFixed(1)}% <span>vs. last hour</span>
         </span>
+        {reading.key === "humidity" && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={rhCorrectionOn}
+            aria-label="RH Correction"
+            title={
+              rhCorrectionOn
+                ? "RH Correction is ON — click to turn OFF"
+                : "RH Correction is OFF — click to turn ON"
+            }
+            className="sensor-rh-switch"
+            onClick={(event) => {
+              event.stopPropagation();
+              const next = !rhCorrectionOn;
+              updateSettings({ rhCorrectionEnabled: next });
+              notify(
+                next
+                  ? "RH humidity correction turned ON"
+                  : "RH humidity correction turned OFF",
+              );
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <span>RH Correction</span>
+            <span className="switch switch-sm" aria-hidden="true" />
+          </button>
+        )}
         {detailed && (
           <time dateTime={reading.updatedAt}>
             {new Date(reading.updatedAt).toLocaleTimeString("en-GB", {

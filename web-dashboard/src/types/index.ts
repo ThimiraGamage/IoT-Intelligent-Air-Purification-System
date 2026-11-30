@@ -72,6 +72,7 @@ export interface Settings {
   notifications: boolean;
   emailNotifications: boolean;
   analyticsConsent: boolean;
+  rhCorrectionEnabled?: boolean;
 }
 export interface DeviceCommand {
   id: string;

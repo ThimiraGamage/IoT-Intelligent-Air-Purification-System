@@ -64,7 +64,7 @@ export function computeDynamicHumidityCorrection(params: {
       ? Number(override.growthFactor.toFixed(2))
       : computeDynamicGrowthFactor(humidity);
 
-  const active = override?.active ?? growthFactor > 1.01;
+  const active = growthFactor > 1.01 || Boolean(override?.active);
   if (!active) {
     return {
       active: false,

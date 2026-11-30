@@ -57,6 +57,7 @@ export default function Overview() {
     "temperature",
     "humidity",
     "pm1",
+    "tps",
     "co2",
     "tvoc",
   ];
@@ -69,7 +70,7 @@ export default function Overview() {
       : app.readings.filter((r) =>
         ["pm25", "co2", "temperature", "humidity"].includes(r.key),
       )
-  ).slice(0, 4);
+  ).slice(0, 6);
   const modes: { value: Mode; label: string; icon: typeof Leaf }[] = [
     { value: "auto", label: "Auto", icon: Sparkles },
     { value: "sleep", label: "Sleep", icon: Moon },

@@ -40,7 +40,7 @@
 
 static const unsigned long SAMPLE_INTERVAL_MS = 5000;   // 5s live cadence (matches web UI)
 static const unsigned long HISTORY_INTERVAL_MS = 60000; // 60s history snapshot to RTDB
-static const unsigned long SPS30_CALIBRATION_MS = 15000; // 10s SPS30 fan clean + 5s stabilization
+static const unsigned long SPS30_CALIBRATION_MS = 12000; // 10s SPS30 fan clean + 2s stabilization pause
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 15000;
 static const unsigned long WIFI_RETRY_MS = 20000;
 
@@ -432,7 +432,8 @@ static String buildLivePayload(const SensorSnapshot& s, unsigned long uptimeMs, 
   json += "},";
 
   json += "\"humidityCorrection\":{";
-  json += "\"active\":" + String(s.highHumiditySwelling ? "true" : "false") + ",";
+  json += "\"active\":" + String(s.growthFactor > 1.01f ? "true" : "false") + ",";
+  json += "\"highSwelling\":" + String(s.highHumiditySwelling ? "true" : "false") + ",";
   json += "\"growthFactor\":" + String(s.growthFactor, 2) + ",";
   json += "\"correctedPm25\":" + (s.sps30Ok ? String(s.correctedPm25, 2) : String("null")) + ",";
   json += "\"correctedPm10\":" + (s.sps30Ok ? String(s.correctedPm10, 2) : String("null")) + ",";
@@ -621,18 +622,6 @@ void setup() {
   } else {
     sps30Available = true;
     Serial.println("SPS30 ready.");
-    // Run built-in 10s high-speed fan cleaning on boot + 5s stabilization
-    error = sps30.startFanCleaning();
-    if (error != 0) {
-      Serial.print("SPS30 fan cleaning warning: ");
-      errorToString(error, errorMessage, sizeof(errorMessage));
-      Serial.println(errorMessage);
-      sps30Calibrating = false;
-    } else {
-      sps30Calibrating = true;
-      sps30CalibrationEndMs = millis() + SPS30_CALIBRATION_MS;
-      Serial.println("SPS30 fan cleaning started (15s calibrating window)...");
-    }
   }
 
   initSdCard();
@@ -644,8 +633,24 @@ void setup() {
     startBleProvisioning();
   }
 
-  Serial.println("Setup complete. Waiting for sensors to stabilize...\n");
-  delay(2000);
+  // Trigger SPS30 fan cleaning after Wi-Fi/BLE init so connectSta() does not consume
+  // the 12s purge + stabilization window before loop() begins reporting calibration.
+  if (sps30Available) {
+    error = sps30.startFanCleaning();
+    if (error != 0) {
+      Serial.print("SPS30 fan cleaning warning: ");
+      errorToString(error, errorMessage, sizeof(errorMessage));
+      Serial.println(errorMessage);
+      sps30Calibrating = false;
+    } else {
+      sps30Calibrating = true;
+      sps30CalibrationEndMs = millis() + SPS30_CALIBRATION_MS;
+      Serial.println("SPS30 fan cleaning started (10s spin + 2s stabilization = 12s)...");
+    }
+  }
+
+  lastSampleMs = 0;
+  Serial.println("Setup complete. Entering main loop...");
 }
 
 void loop() {
