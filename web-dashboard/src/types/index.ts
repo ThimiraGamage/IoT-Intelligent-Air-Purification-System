@@ -1,5 +1,5 @@
 export type SensorKey =
-  "pm1" | "pm25" | "pm10" | "tps" | "co2" | "tvoc" | "temperature" | "humidity";
+  "pm1" | "pm25" | "pm10" | "tps" | "co2" | "tvoc" | "nox" | "temperature" | "humidity";
 export type Mode = "auto" | "manual" | "sleep" | "turbo" | "eco";
 export interface SensorReading {
   key: SensorKey;
@@ -22,6 +22,7 @@ export interface HistoryPoint {
   tps: number;
   co2: number;
   tvoc: number;
+  nox: number;
   temperature: number;
   humidity: number;
   aqi: number;
@@ -91,6 +92,7 @@ export interface HumidityCorrection {
 }
 export interface AppState {
   devices: Device[];
+  devicesLoaded?: boolean;
   selectedDeviceId: string;
   readings: SensorReading[];
   history: HistoryPoint[];

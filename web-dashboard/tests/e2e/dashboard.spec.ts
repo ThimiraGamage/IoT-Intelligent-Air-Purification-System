@@ -73,7 +73,7 @@ test("analytics filters, comparisons, pagination and selected-range export work"
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export CSV", exact: true }).click();
   const download = await downloadPromise;
-  expect(download.suggestedFilename()).toContain("aeris-pm25-week");
+  expect(download.suggestedFilename()).toContain("oxynest-pm25-week");
   const downloadPath = await download.path();
   expect(downloadPath).not.toBeNull();
   const csv = await readFile(downloadPath!, "utf8");

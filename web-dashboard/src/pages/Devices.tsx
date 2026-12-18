@@ -47,7 +47,7 @@ export default function Devices() {
   } = useApp();
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
-  const [name, setName] = useState("Aeris One");
+  const [name, setName] = useState("OxyNest One");
   const [room, setRoom] = useState("Bedroom");
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
@@ -56,7 +56,7 @@ export default function Devices() {
   const [setupMode, setSetupMode] = useState<"auto" | "manual">("auto");
   const [bleStatus, setBleStatus] = useState("");
   const [bleBusy, setBleBusy] = useState(false);
-  const [savedSsid] = useState(() => {
+  const [savedSsid, setSavedSsid] = useState(() => {
     try {
       return localStorage.getItem("aeris-last-wifi-ssid") || "";
     } catch {
@@ -71,6 +71,7 @@ export default function Devices() {
     }
   });
   const [wifiPass, setWifiPass] = useState("");
+  const [showWifiPass, setShowWifiPass] = useState(false);
   const [useDifferentWifi, setUseDifferentWifi] = useState(false);
   const [wifiProvisioned, setWifiProvisioned] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
@@ -85,11 +86,20 @@ export default function Devices() {
     void getKnownAerisDevices().then((found) => {
       if (cancelled) return;
       setDiscoveredList(found);
-      setBleStatus(
-        found.length
-          ? `Found ${found.length} available purifier${found.length === 1 ? "" : "s"}. Select one below or scan for a new purifier.`
-          : "No previously paired purifiers in range. Click Scan to find a new purifier.",
-      );
+      if (found.length > 0) {
+        const primary = found[0];
+        setBleDevice((prev) => prev ?? primary.device);
+        if (primary.serialNumber) {
+          setCode((prev) => prev || primary.serialNumber);
+        }
+        setBleStatus(
+          `Bluetooth connected to ${primary.bleName}${primary.serialNumber ? ` (${primary.serialNumber})` : ""}. Enter your 2.4 GHz Wi-Fi credentials below.`,
+        );
+      } else {
+        setBleStatus(
+          "Click Scan for purifiers to connect via Bluetooth, then enter your 2.4 GHz Wi-Fi credentials below.",
+        );
+      }
     });
     return () => {
       cancelled = true;
@@ -98,39 +108,45 @@ export default function Devices() {
 
   async function selectDiscoveredDevice(found: DiscoveredAerisDevice) {
     setError("");
-    if (isFirebaseConfigured && currentUser) {
-      const binding = await checkDeviceBinding(
-        found.serialNumber,
-        currentUser.uid,
-      );
-      if (binding.bound && !binding.ownedByCurrentUser) {
-        setBleStatus("");
-        setError(
-          `Purifier ${found.serialNumber} is already bound to another account${binding.ownerEmail ? ` (${binding.ownerEmail})` : ""}.`,
-        );
-        return;
-      }
-    }
     setBleDevice(found.device);
-    setCode(found.serialNumber);
+    if (found.serialNumber) {
+      setCode(found.serialNumber);
+    }
     setWifiProvisioned(false);
     setBleStatus(
-      `Selected ${found.bleName} (${found.serialNumber}). Send Wi-Fi credentials below.`,
+      `Bluetooth connected to ${found.bleName}${found.serialNumber ? ` (${found.serialNumber})` : ""}. Enter your 2.4 GHz Wi-Fi credentials below.`,
     );
-    notify(`Selected ${found.serialNumber}`);
+    notify(`Connected to ${found.serialNumber || found.bleName}`);
+
+    if (isFirebaseConfigured && currentUser && found.serialNumber) {
+      try {
+        const binding = await checkDeviceBinding(
+          found.serialNumber,
+          currentUser.uid,
+        );
+        if (binding.bound && !binding.ownedByCurrentUser) {
+          setError(
+            `Purifier ${found.serialNumber} is currently bound to another account${binding.ownerEmail ? ` (${binding.ownerEmail})` : ""}. You can still configure Wi-Fi, or unbind it from the previous account before registering.`,
+          );
+        }
+      } catch {
+        // Never block local BLE Wi-Fi provisioning on cloud check errors
+      }
+    }
   }
 
   async function scanBluetooth() {
     setError("");
     setBleBusy(true);
-    setBleStatus("Scanning for nearby Aeris purifiers via Bluetooth...");
+    setBleStatus("Scanning for nearby OxyNest purifiers via Bluetooth...");
     try {
       const found = await discoverAerisOverBluetooth();
-      setDiscoveredList((prev) =>
-        prev.some((d) => d.serialNumber === found.serialNumber)
-          ? prev
-          : [found, ...prev],
-      );
+      setDiscoveredList((prev) => {
+        const key = found.serialNumber || found.bleName;
+        return prev.some((d) => (d.serialNumber || d.bleName) === key)
+          ? prev.map((d) => ((d.serialNumber || d.bleName) === key ? found : d))
+          : [found, ...prev];
+      });
       await selectDiscoveredDevice(found);
     } catch (err) {
       setBleStatus("");
@@ -143,17 +159,32 @@ export default function Devices() {
   }
 
   async function sendWifiViaBluetooth() {
-    if (!bleDevice) return;
     if (!wifiSsid.trim()) {
-      setError("Enter your 2.4 GHz Wi-Fi SSID.");
+      setError("Enter your 2.4 GHz Wi-Fi network name (SSID).");
       return;
     }
     setError("");
     setBleBusy(true);
-    setBleStatus("Connecting your purifier to Wi-Fi...");
     try {
+      let targetDevice = bleDevice ?? discoveredList[0]?.device ?? null;
+      if (!targetDevice) {
+        setBleStatus("Select your OxyNest purifier in the Bluetooth prompt...");
+        const found = await discoverAerisOverBluetooth();
+        setDiscoveredList((prev) => {
+          const key = found.serialNumber || found.bleName;
+          return prev.some((d) => (d.serialNumber || d.bleName) === key)
+            ? prev.map((d) =>
+                (d.serialNumber || d.bleName) === key ? found : d,
+              )
+            : [found, ...prev];
+        });
+        setBleDevice(found.device);
+        if (found.serialNumber) setCode(found.serialNumber);
+        targetDevice = found.device;
+      }
+      setBleStatus("Sending Wi-Fi credentials & connecting purifier to Wi-Fi...");
       const res = await provisionWifiOverBluetooth(
-        bleDevice,
+        targetDevice,
         wifiSsid,
         wifiPass,
         (status) => {
@@ -165,8 +196,11 @@ export default function Devices() {
       );
       setWifiProvisioned(true);
       setWifiPass("");
+      const trimmedSsid = wifiSsid.trim();
+      setSavedSsid(trimmedSsid);
+      setUseDifferentWifi(false);
       try {
-        localStorage.setItem("aeris-last-wifi-ssid", wifiSsid.trim());
+        localStorage.setItem("aeris-last-wifi-ssid", trimmedSsid);
       } catch {
         /* ignore storage errors */
       }
@@ -207,7 +241,7 @@ export default function Devices() {
       const serial = trimmedCode.toUpperCase();
       if (isFirebaseConfigured) {
         if (!currentUser) {
-          setError("Sign in to your Aeris account to bind a purifier.");
+          setError("Sign in to your OxyNest account to bind a purifier.");
           return;
         }
         try {
@@ -256,7 +290,9 @@ export default function Devices() {
             onClick={() => {
               setAdding(!adding);
               setEditing(null);
-              setName("Aeris One");
+              setSetupMode("auto");
+              setWifiProvisioned(false);
+              setName("OxyNest One");
               setRoom("Bedroom");
               setCode("");
               setError("");
@@ -274,7 +310,7 @@ export default function Devices() {
               <p className="eyebrow">
                 {editing ? "MAKE IT YOURS" : "ADD PURIFIER"}
               </p>
-              <h2>{editing ? "Device details" : "Welcome another Aeris"}</h2>
+              <h2>{editing ? "Device details" : "Welcome another OxyNest"}</h2>
             </div>
             <button
               className="manage-icon-button"
@@ -397,100 +433,172 @@ export default function Devices() {
                           marginTop: "0.65rem",
                         }}
                       >
-                        {discoveredList.map((item) => (
-                          <button
-                            key={item.serialNumber}
-                            type="button"
-                            className={`button small ${code === item.serialNumber ? "primary" : "secondary"
-                              }`}
-                            onClick={() => void selectDiscoveredDevice(item)}
-                          >
-                            {item.bleName} ({item.serialNumber})
-                          </button>
-                        ))}
+                        {discoveredList.map((item) => {
+                          const itemKey = item.serialNumber || item.bleName;
+                          const isSelected =
+                            bleDevice === item.device ||
+                            (Boolean(item.serialNumber) &&
+                              code === item.serialNumber);
+                          return (
+                            <button
+                              key={itemKey}
+                              type="button"
+                              className={`button small ${isSelected ? "primary" : "secondary"}`}
+                              onClick={() => void selectDiscoveredDevice(item)}
+                            >
+                              {item.bleName}
+                              {item.serialNumber ? ` (${item.serialNumber})` : ""}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
 
-                    {bleDevice && !wifiProvisioned && (
-                      <div style={{ marginTop: "0.85rem" }}>
-                        <div
-                          style={{
-                            display: "flex",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            gap: "0.5rem",
-                            flexWrap: "wrap",
-                            marginBottom: "0.5rem",
-                          }}
-                        >
-                          <strong>2. Wi-Fi connection</strong>
-                          <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                            {savedSsid && (
+                    <div
+                      style={{
+                        marginTop: "0.95rem",
+                        paddingTop: "0.85rem",
+                        borderTop: "1px solid var(--border, #e5eae3)",
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "0.5rem",
+                          flexWrap: "wrap",
+                          marginBottom: "0.5rem",
+                        }}
+                      >
+                        <strong>2. 2.4 GHz Wi-Fi credentials</strong>
+                        <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                          {wifiProvisioned ? (
+                            <button
+                              type="button"
+                              className="button secondary small"
+                              onClick={() => setWifiProvisioned(false)}
+                            >
+                              Change Wi-Fi
+                            </button>
+                          ) : (
+                            savedSsid && (
                               <button
                                 type="button"
                                 className="button secondary small"
                                 onClick={() => {
-                                  setUseDifferentWifi(!useDifferentWifi);
-                                  if (useDifferentWifi) setWifiSsid(savedSsid);
-                                  else setWifiSsid("");
+                                  const nextDiff = !useDifferentWifi;
+                                  setUseDifferentWifi(nextDiff);
+                                  setWifiSsid(nextDiff ? "" : savedSsid);
                                 }}
                               >
                                 {useDifferentWifi
                                   ? `Use saved Wi-Fi (${savedSsid})`
                                   : "Send different Wi-Fi"}
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              className="button secondary small"
-                              onClick={() => setSetupMode("manual")}
-                            >
-                              Switch to manual mode
-                            </button>
-                          </div>
+                            )
+                          )}
+                          <button
+                            type="button"
+                            className="button secondary small"
+                            onClick={() => setSetupMode("manual")}
+                          >
+                            Switch to manual mode
+                          </button>
                         </div>
-                        <p className="manage-field-note" style={{ marginTop: 0 }}>
-                          For security, browsers cannot read your Wi-Fi password
-                          automatically. Enter your 2.4 GHz Wi-Fi details below.
+                      </div>
+
+                      {wifiProvisioned ? (
+                        <p
+                          className="manage-success"
+                          role="status"
+                          style={{ margin: "0.25rem 0 0" }}
+                        >
+                          <CheckCircle2
+                            size={16}
+                            style={{
+                              display: "inline",
+                              verticalAlign: "text-bottom",
+                              marginRight: "0.35rem",
+                            }}
+                          />
+                          Purifier is connected to <strong>{wifiSsid}</strong>! Click{" "}
+                          <strong>Register device</strong> below to finish linking it
+                          to your account.
                         </p>
-                        <div className="manage-form-grid">
-                          <label>
-                            2.4 GHz Wi-Fi SSID
-                            <input
-                              placeholder="Your Wi-Fi network name"
-                              value={wifiSsid}
-                              onChange={(event) =>
-                                setWifiSsid(event.target.value)
-                              }
-                              autoComplete="off"
-                            />
-                          </label>
-                          <label>
-                            Wi-Fi Password
-                            <input
-                              type="password"
-                              placeholder="Wi-Fi password"
-                              value={wifiPass}
-                              onChange={(event) =>
-                                setWifiPass(event.target.value)
-                              }
-                              autoComplete="off"
-                            />
-                          </label>
-                          <div>
+                      ) : (
+                        <>
+                          <p className="manage-field-note" style={{ marginTop: 0 }}>
+                            Enter your 2.4 GHz Wi-Fi network name and password below,
+                            then send them over Bluetooth to your OxyNest purifier.
+                          </p>
+                          <div className="manage-form-grid">
+                            <label>
+                              2.4 GHz Wi-Fi SSID
+                              <input
+                                type="text"
+                                placeholder="Your 2.4 GHz Wi-Fi network name"
+                                value={wifiSsid}
+                                onChange={(event) =>
+                                  setWifiSsid(event.target.value)
+                                }
+                                autoComplete="off"
+                              />
+                            </label>
+                            <label>
+                              <span
+                                style={{
+                                  display: "flex",
+                                  justifyContent: "space-between",
+                                  alignItems: "center",
+                                }}
+                              >
+                                <span>Wi-Fi Password</span>
+                                <button
+                                  type="button"
+                                  style={{
+                                    background: "none",
+                                    border: 0,
+                                    padding: 0,
+                                    fontSize: "12px",
+                                    color: "var(--green, #276448)",
+                                    cursor: "pointer",
+                                    fontWeight: 600,
+                                  }}
+                                  onClick={() => setShowWifiPass((v) => !v)}
+                                >
+                                  {showWifiPass ? "Hide" : "Show"}
+                                </button>
+                              </span>
+                              <input
+                                type={showWifiPass ? "text" : "password"}
+                                placeholder="Wi-Fi password (leave blank if open)"
+                                value={wifiPass}
+                                onChange={(event) =>
+                                  setWifiPass(event.target.value)
+                                }
+                                autoComplete="new-password"
+                              />
+                            </label>
+                          </div>
+                          <div style={{ marginTop: "0.75rem" }}>
                             <button
                               type="button"
                               className="button primary"
-                              disabled={bleBusy}
+                              disabled={bleBusy || !isWebBluetoothSupported()}
                               onClick={sendWifiViaBluetooth}
                             >
                               <Wifi size={16} />
-                              Send Wi-Fi to Device
+                              {bleBusy
+                                ? "Sending Wi-Fi..."
+                                : bleDevice || discoveredList.length > 0
+                                  ? "Send Wi-Fi to Purifier"
+                                  : "Connect Bluetooth & Send Wi-Fi"}
                             </button>
                           </div>
-                        </div>
-                      </div>
-                    )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -539,7 +647,7 @@ export default function Devices() {
           <Cpu size={32} style={{ marginBottom: "0.5rem" }} />
           <h2>No purifiers connected to your account yet</h2>
           <p className="muted" style={{ maxWidth: 460, margin: "0.5rem auto 1rem" }}>
-            Connect your Aeris purifier using automatic Bluetooth discovery or
+            Connect your OxyNest purifier using automatic Bluetooth discovery or
             enter its Serial Number (S/N) manually to unlock live readings and
             controls.
           </p>
@@ -548,7 +656,9 @@ export default function Devices() {
             onClick={() => {
               setAdding(true);
               setEditing(null);
-              setName("Aeris One");
+              setSetupMode("auto");
+              setWifiProvisioned(false);
+              setName("OxyNest One");
               setRoom("Living room");
               setCode("");
               setError("");
@@ -651,7 +761,9 @@ export default function Devices() {
           </section>
         ))}
       </div>
-      {!/^AERIS-[A-F0-9]{8,12}$/.test(device.id) && (
+      {!isFirebaseConfigured &&
+        devices.length > 0 &&
+        !/^AERIS-[A-F0-9]{8,12}$/.test(device.id) && (
         <section className="card manage-pad">
           <div className="manage-setting-row">
             <div className="manage-inline">

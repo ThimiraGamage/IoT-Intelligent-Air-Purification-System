@@ -225,19 +225,26 @@ export async function checkDeviceBinding(
   serialNumber: string,
   currentUid?: string,
 ): Promise<{ bound: boolean; ownedByCurrentUser: boolean; ownerEmail?: string }> {
-  if (!rtdb) {
+  if (!rtdb || !serialNumber) {
     return { bound: false, ownedByCurrentUser: false };
   }
-  const snapshot = await get(ref(rtdb, `devices/${serialNumber}/owner`));
-  if (!snapshot.exists()) {
+  try {
+    const snapshot = await Promise.race([
+      get(ref(rtdb, `devices/${serialNumber}/owner`)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snapshot || !snapshot.exists()) {
+      return { bound: false, ownedByCurrentUser: false };
+    }
+    const owner = snapshot.val() as DeviceOwnerRecord;
+    return {
+      bound: Boolean(owner?.uid),
+      ownedByCurrentUser: Boolean(currentUid && owner?.uid === currentUid),
+      ownerEmail: owner?.email,
+    };
+  } catch {
     return { bound: false, ownedByCurrentUser: false };
   }
-  const owner = snapshot.val() as DeviceOwnerRecord;
-  return {
-    bound: Boolean(owner?.uid),
-    ownedByCurrentUser: Boolean(currentUid && owner?.uid === currentUid),
-    ownerEmail: owner?.email,
-  };
 }
 
 export async function claimDeviceInRtdb(
@@ -325,7 +332,10 @@ export function subscribeUserDevicesInRtdb(
   uid: string,
   onDevices: (devices: UserRegisteredDevice[]) => void,
 ): Unsubscribe {
-  if (!rtdb) return () => {};
+  if (!rtdb) {
+    onDevices([]);
+    return () => {};
+  }
   return onValue(
     ref(rtdb, `users/${uid}/devices`),
     (snapshot) => {
@@ -335,12 +345,17 @@ export function subscribeUserDevicesInRtdb(
       }
       const raw = snapshot.val() as Record<string, UserRegisteredDevice>;
       const list = Object.values(raw).filter(
-        (d) => d && typeof d.id === "string" && typeof d.name === "string",
+        (d) =>
+          d &&
+          typeof d.id === "string" &&
+          /^AERIS-[A-F0-9]{8,12}$/i.test(d.id) &&
+          typeof d.name === "string",
       );
       onDevices(list);
     },
     () => {
-      // Ignore permission errors when rules are locked
+      // Ensure listeners always resolve to an empty device list on permission/network errors
+      onDevices([]);
     },
   );
 }

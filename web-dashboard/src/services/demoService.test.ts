@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DemoAirService } from "./demoService";
+import { vocIndexToWellUgM3 } from "../utils/gas";
 import { STORAGE_KEY, type StorageLike } from "./storage";
 
 let service: DemoAirService;
@@ -168,5 +169,89 @@ describe("browser storage resilience", () => {
     expect(second.getSnapshot().notifications[0].read).toBe(true);
     first.dispose();
     second.dispose();
+  });
+});
+
+describe("SGP41 live telemetry ingestion", () => {
+  it("maps SGP41 conditioning and live VOC/NOx indices onto readings", () => {
+    const ingest = (
+      service as unknown as {
+        applyLivePayload: (id: string, payload: Record<string, unknown>) => void;
+      }
+    ).applyLivePayload.bind(service);
+    const deviceId = service.getSnapshot().selectedDeviceId;
+
+    ingest(deviceId, {
+      updatedAt: new Date().toISOString(),
+      calibrating: false,
+      sgp41Conditioning: true,
+      sensors: { pm25: 5, temperature: 25, humidity: 50, tvoc: null, nox: null },
+      available: { pm25: true, temperature: true, humidity: true, tvoc: true, nox: true },
+    });
+    const conditioningReadings = service.getSnapshot().readings;
+    expect(conditioningReadings.find((r) => r.key === "tvoc")?.calibrating).toBe(true);
+    expect(conditioningReadings.find((r) => r.key === "nox")?.calibrating).toBe(true);
+
+    ingest(deviceId, {
+      updatedAt: new Date().toISOString(),
+      calibrating: false,
+      sgp41Conditioning: false,
+      sensors: {
+        pm25: 5,
+        temperature: 25,
+        humidity: 50,
+        vocIndex: 142,
+        noxIndex: 18,
+      },
+      available: { pm25: true, temperature: true, humidity: true, tvoc: true, nox: true },
+    });
+    const liveReadings = service.getSnapshot().readings;
+    const voc = liveReadings.find((r) => r.key === "tvoc");
+    const nox = liveReadings.find((r) => r.key === "nox");
+    expect(voc?.available).toBe(true);
+    expect(voc?.calibrating).toBe(false);
+    expect(voc?.value).toBe(vocIndexToWellUgM3(142));
+    expect(nox?.available).toBe(true);
+    expect(nox?.calibrating).toBe(false);
+    expect(nox?.value).toBe(18);
+  });
+});
+
+describe("live cloud portal mode (no fake simulated devices)", () => {
+  it("starts empty and purges stale simulated devices from browser storage", () => {
+    const values = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => values.get(key) ?? null,
+      setItem: (key, value) => {
+        values.set(key, value);
+      },
+    };
+    const demoSeed = new DemoAirService(storage, { liveCloudMode: false });
+    demoSeed.updateSettings({ currency: "USD" });
+    expect(values.get(STORAGE_KEY)).toContain("aeris-living");
+    demoSeed.dispose();
+
+    const cloudService = new DemoAirService(storage, { liveCloudMode: true });
+    expect(cloudService.getSnapshot().devices).toEqual([]);
+    expect(cloudService.getSnapshot().selectedDeviceId).toBe("");
+    expect(cloudService.getSnapshot().history).toEqual([]);
+    expect(
+      cloudService.getSnapshot().readings.every((r) => !r.available),
+    ).toBe(true);
+    expect(values.get(STORAGE_KEY)).not.toContain("aeris-living");
+    expect(values.get(STORAGE_KEY)).not.toContain("aeris-bedroom");
+
+    cloudService.addDevice("Fake Device", "Living room", "DEMO-1234");
+    expect(cloudService.getSnapshot().devices).toEqual([]);
+
+    cloudService.addDevice("OxyNest One", "Bedroom", "AERIS-840511E9BFB4");
+    expect(cloudService.getSnapshot().devices).toHaveLength(1);
+    expect(cloudService.getSnapshot().devices[0].id).toBe("AERIS-840511E9BFB4");
+    expect(cloudService.getSnapshot().devices[0].online).toBe(false);
+    expect(cloudService.getSnapshot().devices[0].firmware).toBe("1.0.0");
+
+    cloudService.tick();
+    expect(cloudService.getSnapshot().history).toEqual([]);
+    cloudService.dispose();
   });
 });

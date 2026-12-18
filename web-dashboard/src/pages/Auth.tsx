@@ -114,7 +114,7 @@ export default function Auth() {
           name: user.displayName || name.trim(),
           email: user.email || email.trim(),
         });
-        notify("Welcome to Aeris! Your account is ready.");
+        notify("Welcome to OxyNest! Your account is ready.");
       } else {
         const user = await signInWithFirebase(email, password);
         updateSettings({
@@ -136,7 +136,7 @@ export default function Auth() {
       <section className="manage-auth-story">
         <Link to="/" className="manage-auth-brand">
           <Leaf size={32} strokeWidth={1.5} />
-          aeris
+          OxyNest
           <span
             style={{
               fontSize: 12,
@@ -163,7 +163,7 @@ export default function Auth() {
       </section>
       <main className="manage-auth-panel">
         <div className="manage-auth-inner" key={location.pathname}>
-          <span className="badge green">Aeris account</span>
+          <span className="badge green">OxyNest account</span>
           {currentUser && (
             <div
               className="card"
@@ -203,7 +203,7 @@ export default function Auth() {
             {forgot
               ? "Enter your email and we will send you a link to reset your password."
               : register
-                ? "Create an Aeris account to connect and manage your purifiers."
+                ? "Create an OxyNest account to connect and manage your purifiers."
                 : "Sign in to connect your purifiers and view live air quality."}
           </p>
           {sent && forgot ? (
@@ -212,7 +212,7 @@ export default function Auth() {
               <h3>Password reset email sent</h3>
               <p>
                 Check your inbox at <strong>{email}</strong> for a link to
-                reset your Aeris password.
+                reset your OxyNest password.
               </p>
               <Link
                 className="button primary"
@@ -333,7 +333,7 @@ export default function Auth() {
               size={16}
               style={{ verticalAlign: "middle", marginRight: 6 }}
             />
-            Sign in with your Aeris account to connect your purifiers, view live
+            Sign in with your OxyNest account to connect your purifiers, view live
             air quality, and save your preferences.
           </div>
         </div>

@@ -15,6 +15,7 @@ export function historyToCsv(history: HistoryPoint[]): string {
     "pm10",
     "co2",
     "tvoc",
+    "nox",
     "temperature",
     "humidity",
     "aqi",
@@ -26,7 +27,8 @@ export function historyToCsv(history: HistoryPoint[]): string {
     "pm25_ug_m3",
     "pm10_ug_m3",
     "co2_ppm",
-    "tvoc_ppb",
+    "tvoc_ug_m3",
+    "nox_index",
     "temperature_c",
     "humidity_percent",
     "instantaneous_demo_particulate_index",
@@ -45,7 +47,7 @@ export function historyToCsv(history: HistoryPoint[]): string {
 
 export function exportCsv(
   history: HistoryPoint[],
-  filename = "aeris-demo-readings.csv",
+  filename = "oxynest-demo-readings.csv",
 ): void {
   const url = URL.createObjectURL(
     new Blob([historyToCsv(history)], { type: "text/csv;charset=utf-8;" }),

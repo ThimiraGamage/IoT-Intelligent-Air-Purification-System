@@ -1,4 +1,4 @@
-# Aeris · Intelligent air, thoughtfully designed
+# OxyNest · Intelligent air, thoughtfully designed
 
 A responsive React dashboard for the university research and commercialization project **Design and Development of an IoT-Based Intelligent Air Monitoring and Purification System**. The attached purifier prototype is the primary product visual; its white housing, charcoal grille, and teal display inform the interface.
 

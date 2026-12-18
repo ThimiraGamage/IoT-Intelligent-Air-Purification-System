@@ -8,11 +8,12 @@ import type {
   Settings,
 } from "../types";
 import { calculateAqi } from "../utils/aqi";
+import { vocIndexToWellUgM3 } from "../utils/gas";
 
 export const initialDevices: Device[] = [
   {
     id: "aeris-living",
-    name: "Aeris One",
+    name: "OxyNest One",
     room: "Living room",
     online: true,
     power: true,
@@ -29,7 +30,7 @@ export const initialDevices: Device[] = [
   },
   {
     id: "aeris-bedroom",
-    name: "Aeris Mini",
+    name: "OxyNest Mini",
     room: "Bedroom",
     online: true,
     power: true,
@@ -161,7 +162,8 @@ export function createHistory(
           90 * Math.sin(index / 9) +
           Math.abs(Math.cos(index / 13)) * 110,
       ),
-      tvoc: Math.round(88 + Math.abs(Math.sin(index / 10)) * 80 + cooking * 4),
+      tvoc: vocIndexToWellUgM3(Math.round(88 + Math.abs(Math.sin(index / 10)) * 55 + cooking * 3)),
+      nox: Math.max(1, Math.round(1 + (cooking > 0 ? cooking * 1.4 : Math.abs(Math.sin(index / 16)) * 4))),
       temperature: round(24 + Math.sin(index / 20) * 1.5),
       humidity: Math.round(47 + Math.sin(index / 17) * 7),
       aqi: calculateAqi(pm25, pm10),
@@ -212,7 +214,8 @@ export function makeLivePoint(
     pm10,
     tps: round(0.95 + Math.abs(Math.sin(tick / 11)) * 0.45),
     co2: Math.round((bedroom ? 612 : 648) + Math.sin(tick / 7) * 24),
-    tvoc: Math.round(108 + Math.sin(tick / 6) * 17),
+    tvoc: vocIndexToWellUgM3(Math.round(100 + Math.sin(tick / 6) * 15)),
+    nox: Math.max(1, Math.round(1 + Math.abs(Math.sin(tick / 9)) * 3)),
     temperature: round(24.6 + Math.sin(tick / 20) * 0.4),
     humidity: Math.round(48 + Math.sin(tick / 13) * 3),
     aqi: calculateAqi(pm25, pm10),
@@ -226,7 +229,8 @@ export const sensorMeta: Record<SensorKey, { label: string; unit: string }> = {
   pm10: { label: "PM10", unit: "µg/m³" },
   tps: { label: "TPS", unit: "µm" },
   co2: { label: "CO₂", unit: "ppm" },
-  tvoc: { label: "TVOC", unit: "ppb" },
+  tvoc: { label: "TVOC (VOC)", unit: "µg/m³" },
+  nox: { label: "NOx Gases", unit: "idx" },
   temperature: { label: "Temperature", unit: "°C" },
   humidity: { label: "Humidity", unit: "%" },
 };
@@ -245,7 +249,19 @@ function sensorStatus(key: SensorKey, value: number): string {
   if (key === "co2")
     return value < 800 ? "Good" : value < 1200 ? "Elevated" : "High";
   if (key === "tvoc")
-    return value < 220 ? "Low" : value < 660 ? "Elevated" : "High";
+    return value <= 300
+      ? "Good"
+      : value <= 500
+        ? "Normal"
+        : value <= 1000
+          ? "Elevated"
+          : "High";
+  if (key === "nox")
+    return value <= 20
+      ? "Clean Air"
+      : value <= 150
+        ? "Moderate Fumes"
+        : "High Fumes";
   const limit = key === "pm1" ? 10 : key === "pm25" ? 9 : 54;
   return value <= limit ? "Good" : value <= limit * 3 ? "Elevated" : "High";
 }

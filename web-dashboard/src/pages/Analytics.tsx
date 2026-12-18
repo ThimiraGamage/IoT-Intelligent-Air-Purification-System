@@ -35,7 +35,8 @@ const metrics: Record<SensorKey, { label: string; unit: string }> = {
   pm10: { label: "PM10", unit: "µg/m³" },
   tps: { label: "TPS", unit: "µm" },
   co2: { label: "CO₂", unit: "ppm" },
-  tvoc: { label: "TVOC", unit: "ppb" },
+  tvoc: { label: "TVOC (VOC)", unit: "µg/m³" },
+  nox: { label: "NOx Gases", unit: "idx" },
   temperature: { label: "Temperature", unit: "°C" },
   humidity: { label: "Humidity", unit: "%" },
 };
@@ -55,6 +56,7 @@ const numericKeys = [
   "tps",
   "co2",
   "tvoc",
+  "nox",
   "temperature",
   "humidity",
   "aqi",
@@ -208,7 +210,7 @@ export default function Analytics() {
     );
     const link = document.createElement("a");
     link.href = url;
-    link.download = `aeris-${metric}-${period}-${dayString(new Date())}.csv`;
+    link.download = `oxynest-${metric}-${period}-${dayString(new Date())}.csv`;
     link.click();
     URL.revokeObjectURL(url);
     notify(`Exported ${filtered.length.toLocaleString()} simulated readings.`);

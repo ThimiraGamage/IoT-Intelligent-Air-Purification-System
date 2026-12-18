@@ -14,7 +14,7 @@ export default function TrendChart({
   height = 215,
 }: {
   data: HistoryPoint[];
-  dataKey?: "aqi" | "pm25" | "co2";
+  dataKey?: "aqi" | "pm25" | "co2" | "tvoc" | "nox";
   height?: number;
 }) {
   return (
@@ -65,12 +65,16 @@ export default function TrendChart({
             }}
             labelFormatter={(v) => new Date(String(v)).toLocaleString()}
             formatter={(v) => [
-              `${Number(v).toFixed(dataKey === "aqi" ? 0 : 2)}${dataKey === "pm25" ? " µg/m³" : dataKey === "co2" ? " ppm" : ""}`,
+              `${Number(v).toFixed(dataKey === "aqi" || dataKey === "nox" ? 0 : 2)}${dataKey === "pm25" || dataKey === "tvoc" ? " µg/m³" : dataKey === "co2" ? " ppm" : dataKey === "nox" ? " idx" : ""}`,
               dataKey === "aqi"
                 ? "Demo AQI"
                 : dataKey === "pm25"
                   ? "PM2.5"
-                  : "CO₂",
+                  : dataKey === "tvoc"
+                    ? "TVOC (WELL est.)"
+                    : dataKey === "nox"
+                      ? "NOx Gases"
+                      : "CO₂",
             ]}
           />
           <Area

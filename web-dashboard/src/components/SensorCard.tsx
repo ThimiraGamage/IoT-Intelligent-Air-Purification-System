@@ -9,6 +9,7 @@ import {
   Cloud,
   Activity,
   CircleDot,
+  Flame,
 } from "lucide-react";
 import { useApp } from "../hooks/useApp";
 import type { SensorReading } from "../types";
@@ -19,6 +20,7 @@ const icons = {
   tps: CircleDot,
   co2: Cloud,
   tvoc: Activity,
+  nox: Flame,
   temperature: Thermometer,
   humidity: Droplets,
 };
@@ -73,7 +75,11 @@ export default function SensorCard({
       <div className="sensor-body">
         <div>
           <strong>
-            {reading.available ? reading.value.toFixed(2) : "—"}
+            {reading.available
+              ? reading.unit === "idx"
+                ? Math.round(reading.value).toString()
+                : reading.value.toFixed(2)
+              : "—"}
           </strong>
           <span>{reading.unit}</span>
         </div>
@@ -93,6 +99,22 @@ export default function SensorCard({
           </ResponsiveContainer>
         </div>
       </div>
+      {(reading.key === "tvoc" || reading.key === "nox") && (
+        <p
+          style={{
+            margin: "0.25rem 0 0",
+            fontSize: "0.68rem",
+            color: "var(--muted)",
+            lineHeight: 1.3,
+          }}
+        >
+          {reading.calibrating
+            ? "Warming up gas sensor (10s)..."
+            : reading.key === "tvoc"
+              ? "WELL est. from SGP41 · < 500 µg/m³ target"
+              : "1 = clean baseline · SGP41 relative index"}
+        </p>
+      )}
       <div className="sensor-bottom">
         <span className="sensor-trend">
           {reading.trend <= 0 ? (

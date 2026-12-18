@@ -95,7 +95,7 @@ export default function Monitoring() {
           <div className="monitor-meta">
             <span>
               <Activity size={14} />
-              Every 5 seconds
+              {isLive ? "Real-time (1s)" : "Every 5 seconds"}
             </span>
             <span>
               Updated {new Date(app.lastUpdated).toLocaleTimeString()}

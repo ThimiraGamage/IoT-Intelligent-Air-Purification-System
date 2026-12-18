@@ -29,7 +29,7 @@ export default function Overview() {
   const navigate = useNavigate();
   const app = useApp();
   const [range, setRange] = useState("24h");
-  const [metric, setMetric] = useState<"aqi" | "pm25" | "co2">("aqi");
+  const [metric, setMetric] = useState<"aqi" | "pm25" | "co2" | "tvoc" | "nox">("aqi");
   const [showMethod, setShowMethod] = useState(false);
   const d = app.device;
   const currentHour = new Date(app.lastUpdated).getHours();
@@ -56,10 +56,11 @@ export default function Overview() {
     "pm10",
     "temperature",
     "humidity",
+    "tvoc",
+    "nox",
     "pm1",
     "tps",
     "co2",
-    "tvoc",
   ];
   const selectedSensors = (
     availableSensors.length > 0
@@ -70,7 +71,7 @@ export default function Overview() {
       : app.readings.filter((r) =>
         ["pm25", "co2", "temperature", "humidity"].includes(r.key),
       )
-  ).slice(0, 6);
+  ).slice(0, 8);
   const modes: { value: Mode; label: string; icon: typeof Leaf }[] = [
     { value: "auto", label: "Auto", icon: Sparkles },
     { value: "sleep", label: "Sleep", icon: Moon },
@@ -187,7 +188,7 @@ export default function Overview() {
           </div>
           <ProductVisual />
           <span className="hero-model-caption">
-            AERIS ONE <span>DESIGNED TO CARE.</span>
+            OXYNEST ONE <span>DESIGNED TO CARE.</span>
           </span>
         </section>
         <section className="card air-quality-card">
@@ -265,8 +266,8 @@ export default function Overview() {
             <div className="method-explanation">
               EPA 2024 particulate breakpoints applied to simulated
               instantaneous PM2.5 and PM10; the higher sub-index is shown.
-              Official AQI needs validated 24-hour averages or NowCast. CO₂ and
-              TVOC are separate readings.
+              Official AQI needs validated 24-hour averages or NowCast. CO₂,
+              VOC gases, and NOx gases are shown separately.
             </div>
           )}
         </section>
@@ -309,7 +310,11 @@ export default function Overview() {
                 ? "Air quality index"
                 : metric === "pm25"
                   ? "Fine particles (µg/m³)"
-                  : "Carbon dioxide (ppm)"}
+                  : metric === "tvoc"
+                    ? "TVOC concentration (µg/m³ WELL est.)"
+                    : metric === "nox"
+                      ? "NOx gases (relative index 1–500)"
+                      : "Carbon dioxide (ppm)"}
             </div>
             <select
               className="compact-select"
@@ -319,6 +324,8 @@ export default function Overview() {
             >
               <option value="aqi">AQI</option>
               <option value="pm25">PM2.5</option>
+              <option value="tvoc">TVOC (µg/m³)</option>
+              <option value="nox">NOx Gases</option>
               <option value="co2">CO₂</option>
             </select>
           </div>
@@ -349,7 +356,7 @@ export default function Overview() {
               {metric === "aqi"
                 ? "Every reading tells a story. Your purifier helps keep it a good one."
                 : app.telemetrySource === "live"
-                  ? "Live readings from your purifier update every 5 seconds."
+                  ? "Live readings from your purifier stream in real time."
                   : "Waiting for live readings from your purifier."}
             </span>
             <Link to="/analytics">

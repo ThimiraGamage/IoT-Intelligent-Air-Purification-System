@@ -40,7 +40,7 @@ export default function Settings() {
       <Heading
         eyebrow="MAKE YOURSELF AT HOME"
         title="The little preferences."
-        description="Aeris, shaped around you."
+        description="OxyNest, shaped around you."
         action={<span className="badge green">Preferences saved locally</span>}
       />
       <div className="manage-settings-layout">
@@ -63,7 +63,7 @@ export default function Settings() {
             </span>
             <div>
               <strong>{settings.name}</strong>
-              <p className="muted">Your personal Aeris account profile</p>
+              <p className="muted">Your personal OxyNest account profile</p>
             </div>
           </div>
           <form onSubmit={save} className="manage-form">
