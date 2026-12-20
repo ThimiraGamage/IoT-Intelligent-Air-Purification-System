@@ -18,6 +18,7 @@ import {
   Radio,
 } from "lucide-react";
 import { useApp } from "../hooks/useApp";
+import { fanStageToPercent } from "../services/automation";
 import type { Mode } from "../types";
 import { Heading, SettingRow, Toggle } from "./ManagementUI";
 
@@ -54,6 +55,8 @@ export default function DeviceControl() {
   const disabled = offline || pending;
   const locked = disabled || device.childLock;
   const mode = modes.find((item) => item.value === device.mode)!;
+  const confirmedFanPct =
+    device.fanPercent ?? fanStageToPercent(device.fanSpeed);
   return (
     <div className="manage-stack">
       <Heading
@@ -156,28 +159,28 @@ export default function DeviceControl() {
             <div className={`manage-fan ${device.power ? "is-spinning" : ""}`}>
               <Fan strokeWidth={1.3} />
             </div>
-            <h2>{device.power ? `${device.fanSpeed} / 5` : "Standing by"}</h2>
-            <p className="muted">Confirmed fan speed</p>
+            <h2>{device.power ? `${confirmedFanPct}%` : "Standing by"}</h2>
+            <p className="muted">Confirmed PWM fan speed</p>
           </div>
           <label className="manage-label" htmlFor="fan-speed">
-            Fan speed
+            Fan speed (0–100%)
             {fan !== null && (
-              <span className="muted">Requested: level {fan}</span>
+              <span className="muted">Requested: {fan}%</span>
             )}
           </label>
           <input
             id="fan-speed"
             className="manage-slider"
             type="range"
-            min="1"
-            max="5"
+            min="0"
+            max="100"
             step="1"
-            value={fan ?? device.fanSpeed}
+            value={fan ?? confirmedFanPct}
             disabled={locked || !device.power}
             onChange={(event) => setFan(Number(event.target.value))}
             onPointerUp={(event) => {
               sendCommand({
-                fanSpeed: Number(event.currentTarget.value),
+                fanPercent: Number(event.currentTarget.value),
                 mode: "manual",
               });
               setFan(null);
@@ -194,7 +197,7 @@ export default function DeviceControl() {
                 ].includes(event.key)
               ) {
                 sendCommand({
-                  fanSpeed: Number(event.currentTarget.value),
+                  fanPercent: Number(event.currentTarget.value),
                   mode: "manual",
                 });
                 setFan(null);
@@ -202,9 +205,9 @@ export default function DeviceControl() {
             }}
           />
           <div className="manage-slider-labels">
-            <span>Quiet · 1</span>
-            <span>Balanced · 3</span>
-            <span>Powerful · 5</span>
+            <span>Off · 0%</span>
+            <span>Balanced · 50%</span>
+            <span>Max · 100%</span>
           </div>
         </section>
         <section className="card manage-pad">

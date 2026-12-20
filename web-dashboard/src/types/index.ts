@@ -36,6 +36,7 @@ export interface Device {
   power: boolean;
   mode: Mode;
   fanSpeed: number;
+  fanPercent?: number;
   filterLife: number;
   firmware: string;
   operatingHours: number;
@@ -44,6 +45,8 @@ export interface Device {
   childLock: boolean;
   brightness: number;
   interlockClosed: boolean;
+  shared?: boolean;
+  sharedBy?: string;
 }
 export interface AppNotification {
   id: string;

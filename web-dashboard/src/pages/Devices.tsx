@@ -13,6 +13,9 @@ import {
   Cpu,
   Clock3,
   Trash2,
+  Share2,
+  UserPlus,
+  Users,
 } from "lucide-react";
 import type { User } from "firebase/auth";
 import { useApp } from "../hooks/useApp";
@@ -25,10 +28,18 @@ import {
   type DiscoveredAerisDevice,
 } from "../services/ble";
 import {
+  acceptDeviceInviteInRtdb,
   checkDeviceBinding,
   claimDeviceInRtdb,
+  declineDeviceInviteInRtdb,
   isFirebaseConfigured,
+  revokeDeviceShareInRtdb,
+  shareDeviceWithEmailInRtdb,
   subscribeAuthState,
+  subscribeDeviceSharesInRtdb,
+  subscribeIncomingDeviceInvitesInRtdb,
+  type DeviceShareRecord,
+  type IncomingDeviceInvite,
 } from "../services/firebase";
 import { Heading } from "./ManagementUI";
 
@@ -53,7 +64,9 @@ export default function Devices() {
   const [error, setError] = useState("");
   const [bleDevice, setBleDevice] = useState<BleDeviceHandle | null>(null);
   const [discoveredList, setDiscoveredList] = useState<DiscoveredAerisDevice[]>([]);
-  const [setupMode, setSetupMode] = useState<"auto" | "manual">("auto");
+  const [setupMode, setSetupMode] = useState<"auto" | "manual">(() =>
+    isWebBluetoothSupported() ? "auto" : "manual",
+  );
   const [bleStatus, setBleStatus] = useState("");
   const [bleBusy, setBleBusy] = useState(false);
   const [savedSsid, setSavedSsid] = useState(() => {
@@ -75,11 +88,41 @@ export default function Devices() {
   const [useDifferentWifi, setUseDifferentWifi] = useState(false);
   const [wifiProvisioned, setWifiProvisioned] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [sharingDeviceId, setSharingDeviceId] = useState<string | null>(null);
+  const [shareEmail, setShareEmail] = useState("");
+  const [shareError, setShareError] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
+  const [deviceShares, setDeviceShares] = useState<DeviceShareRecord[]>([]);
+  const [incomingInvites, setIncomingInvites] = useState<IncomingDeviceInvite[]>([]);
 
   useEffect(() => subscribeAuthState(setCurrentUser), []);
 
   useEffect(() => {
+    if (!isFirebaseConfigured || !currentUser?.email) {
+      return;
+    }
+    return subscribeIncomingDeviceInvitesInRtdb(
+      currentUser.email,
+      setIncomingInvites,
+    );
+  }, [currentUser?.email]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !sharingDeviceId) {
+      return;
+    }
+    return subscribeDeviceSharesInRtdb(sharingDeviceId, setDeviceShares);
+  }, [sharingDeviceId]);
+
+  useEffect(() => {
     if (!adding || editing || setupMode !== "auto" || !isWebBluetoothSupported()) {
+      return;
+    }
+    const isMobileUa =
+      typeof navigator !== "undefined" &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    if (isMobileUa) {
+      // On mobile Chrome, avoid background getDevices() GATT probing that can block manual scan
       return;
     }
     let cancelled = false;
@@ -135,12 +178,16 @@ export default function Devices() {
     }
   }
 
-  async function scanBluetooth() {
+  async function scanBluetooth(acceptAll = false) {
     setError("");
     setBleBusy(true);
-    setBleStatus("Scanning for nearby OxyNest purifiers via Bluetooth...");
+    setBleStatus(
+      acceptAll
+        ? "Scanning all nearby Bluetooth devices..."
+        : "Scanning for nearby OxyNest purifiers via Bluetooth...",
+    );
     try {
-      const found = await discoverAerisOverBluetooth();
+      const found = await discoverAerisOverBluetooth(acceptAll);
       setDiscoveredList((prev) => {
         const key = found.serialNumber || found.bleName;
         return prev.some((d) => (d.serialNumber || d.bleName) === key)
@@ -221,6 +268,58 @@ export default function Devices() {
     }
   }
 
+  async function handleShareSubmit(event: FormEvent) {
+    event.preventDefault();
+    setShareError("");
+    if (!sharingDeviceId || !currentUser?.email) {
+      setShareError("Sign in to share your purifier.");
+      return;
+    }
+    const targetDevice = devices.find((d) => d.id === sharingDeviceId);
+    if (!targetDevice) return;
+    setShareBusy(true);
+    try {
+      const res = await shareDeviceWithEmailInRtdb({
+        deviceId: targetDevice.id,
+        deviceName: targetDevice.name,
+        room: targetDevice.room,
+        ownerUid: currentUser.uid,
+        ownerEmail: currentUser.email,
+        targetEmail: shareEmail,
+      });
+      if (!res.ok) {
+        setShareError(res.reason);
+        return;
+      }
+      notify(`Shared ${targetDevice.name} with ${shareEmail.trim().toLowerCase()}`);
+      setShareEmail("");
+    } catch {
+      setShareError("Could not share device right now. Please try again.");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function handleAcceptInvite(invite: IncomingDeviceInvite) {
+    if (!currentUser?.email) return;
+    try {
+      await acceptDeviceInviteInRtdb(currentUser.uid, currentUser.email, invite);
+      notify(`${invite.deviceName} added to your account`);
+    } catch {
+      notify("Could not accept invitation. Please try again.");
+    }
+  }
+
+  async function handleDeclineInvite(invite: IncomingDeviceInvite) {
+    if (!currentUser?.email) return;
+    try {
+      await declineDeviceInviteInRtdb(currentUser.email, invite.deviceId);
+      notify(`Declined invitation for ${invite.deviceName}`);
+    } catch {
+      notify("Could not decline invitation.");
+    }
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!name.trim() || !room.trim()) {
@@ -290,7 +389,7 @@ export default function Devices() {
             onClick={() => {
               setAdding(!adding);
               setEditing(null);
-              setSetupMode("auto");
+              setSetupMode(isWebBluetoothSupported() ? "auto" : "manual");
               setWifiProvisioned(false);
               setName("OxyNest One");
               setRoom("Bedroom");
@@ -400,19 +499,41 @@ export default function Devices() {
                         <strong>1. Available purifiers</strong>
                         <p className="manage-field-note" style={{ margin: 0 }}>
                           {isWebBluetoothSupported()
-                            ? "Select an available purifier below or scan for a new one."
-                            : "Bluetooth setup works in Chrome or Edge. Use Manual S/N entry if unsupported."}
+                            ? "Tap Scan to connect via Bluetooth (on Android, allow Bluetooth & Nearby Devices permissions)."
+                            : "On iPhone / Safari: connect your phone Wi-Fi to OxyNest-Setup-XXXX to configure your purifier's 2.4 GHz Wi-Fi in Safari, then enter its Serial Number in Manual S/N entry."}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        className="button secondary"
-                        disabled={bleBusy || !isWebBluetoothSupported()}
-                        onClick={scanBluetooth}
-                      >
-                        <Bluetooth size={16} />
-                        {bleBusy ? "Scanning..." : "Scan for purifiers"}
-                      </button>
+                      <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+                        {isWebBluetoothSupported() ? (
+                          <>
+                            <button
+                              type="button"
+                              className="button secondary"
+                              disabled={bleBusy}
+                              onClick={() => void scanBluetooth(false)}
+                            >
+                              <Bluetooth size={16} />
+                              {bleBusy ? "Scanning..." : "Scan for purifiers"}
+                            </button>
+                            <button
+                              type="button"
+                              className="button secondary small"
+                              disabled={bleBusy}
+                              onClick={() => void scanBluetooth(true)}
+                            >
+                              Show all Bluetooth
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="button primary small"
+                            onClick={() => setSetupMode("manual")}
+                          >
+                            Use Manual S/N entry
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {bleStatus && (
@@ -642,6 +763,186 @@ export default function Devices() {
           </form>
         </section>
       )}
+      {currentUser && incomingInvites.length > 0 && (
+        <section className="card manage-pad">
+          <div className="card-header">
+            <div>
+              <p className="eyebrow">SHARED WITH YOU</p>
+              <h2>Pending purifier invitations</h2>
+            </div>
+            <Users size={21} />
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+            {incomingInvites.map((invite) => (
+              <div
+                key={invite.deviceId}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.75rem",
+                  padding: "0.85rem 1rem",
+                  borderRadius: 14,
+                  background: "var(--surface-2, rgba(148,163,184,0.1))",
+                }}
+              >
+                <div>
+                  <strong>
+                    {invite.deviceName} · {invite.room}
+                  </strong>
+                  <p className="muted" style={{ fontSize: 13, marginTop: 2 }}>
+                    Shared by {invite.ownerEmail} ({invite.deviceId})
+                  </p>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <button
+                    type="button"
+                    className="button primary"
+                    onClick={() => void handleAcceptInvite(invite)}
+                  >
+                    Accept
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => void handleDeclineInvite(invite)}
+                  >
+                    Decline
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+      {sharingDeviceId && (() => {
+        const target = devices.find((d) => d.id === sharingDeviceId);
+        if (!target) return null;
+        return (
+          <section className="card manage-pad">
+            <div className="card-header">
+              <div>
+                <p className="eyebrow">SHARE ACCESS</p>
+                <h2>Share {target.name}</h2>
+              </div>
+              <button
+                className="manage-icon-button"
+                aria-label="Close share panel"
+                onClick={() => {
+                  setSharingDeviceId(null);
+                  setShareEmail("");
+                  setShareError("");
+                  setDeviceShares([]);
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="muted" style={{ marginBottom: "1rem", fontSize: 14 }}>
+              Invite another OxyNest account by email to view live air quality
+              and control <strong>{target.name}</strong> ({target.id}). They
+              will see an invitation on their Devices page as soon as they sign
+              in.
+            </p>
+            <form className="manage-form" onSubmit={handleShareSubmit}>
+              <label>
+                Recipient email address
+                <input
+                  type="email"
+                  required
+                  value={shareEmail}
+                  onChange={(event) => setShareEmail(event.target.value)}
+                  placeholder="family@example.com"
+                />
+              </label>
+              {shareError && (
+                <p className="manage-error" role="alert">
+                  {shareError}
+                </p>
+              )}
+              <div className="manage-actions">
+                <button
+                  className="button primary"
+                  type="submit"
+                  disabled={shareBusy}
+                >
+                  <UserPlus size={16} />
+                  {shareBusy ? "Sharing..." : "Share access"}
+                </button>
+              </div>
+            </form>
+            {deviceShares.length > 0 && (
+              <div style={{ marginTop: "1.25rem" }}>
+                <p className="eyebrow" style={{ marginBottom: "0.5rem" }}>
+                  PEOPLE WITH ACCESS
+                </p>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                  {deviceShares.map((share) => (
+                    <div
+                      key={share.emailKey}
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "0.6rem 0.75rem",
+                        padding: "0.65rem 0.9rem",
+                        borderRadius: 12,
+                        background: "var(--surface-2, rgba(148,163,184,0.1))",
+                        maxWidth: "100%",
+                        boxSizing: "border-box",
+                      }}
+                    >
+                      <div
+                        style={{
+                          minWidth: 0,
+                          flex: "1 1 180px",
+                          display: "flex",
+                          flexWrap: "wrap",
+                          alignItems: "center",
+                          gap: "0.45rem",
+                        }}
+                      >
+                        <strong
+                          style={{
+                            fontSize: 14,
+                            overflowWrap: "anywhere",
+                            wordBreak: "break-word",
+                          }}
+                        >
+                          {share.email}
+                        </strong>
+                        <span
+                          className={`badge ${share.acceptedByUid ? "green" : "amber"}`}
+                          style={{ fontSize: 11, flexShrink: 0 }}
+                        >
+                          {share.acceptedByUid ? "Active" : "Pending invite"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        style={{
+                          padding: "0.35rem 0.75rem",
+                          fontSize: 12,
+                          flexShrink: 0,
+                        }}
+                        onClick={async () => {
+                          await revokeDeviceShareInRtdb(target.id, share.email);
+                          notify(`Revoked access for ${share.email}`);
+                        }}
+                      >
+                        Revoke
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+        );
+      })()}
       {devices.length === 0 && !adding && (
         <section className="card manage-pad" style={{ textAlign: "center" }}>
           <Cpu size={32} style={{ marginBottom: "0.5rem" }} />
@@ -656,7 +957,7 @@ export default function Devices() {
             onClick={() => {
               setAdding(true);
               setEditing(null);
-              setSetupMode("auto");
+              setSetupMode(isWebBluetoothSupported() ? "auto" : "manual");
               setWifiProvisioned(false);
               setName("OxyNest One");
               setRoom("Living room");
@@ -681,12 +982,34 @@ export default function Devices() {
                 {item.online ? "Online" : "Offline"}
               </span>
               <div style={{ display: "flex", gap: "0.35rem" }}>
+                {isFirebaseConfigured &&
+                  currentUser &&
+                  !item.shared &&
+                  /^AERIS-[A-F0-9]{8,12}$/i.test(item.id) && (
+                    <button
+                      className="manage-icon-button"
+                      aria-label={`Share ${item.name}`}
+                      title="Share device across accounts"
+                      onClick={() => {
+                        setSharingDeviceId(
+                          sharingDeviceId === item.id ? null : item.id,
+                        );
+                        setAdding(false);
+                        setEditing(null);
+                        setShareEmail("");
+                        setShareError("");
+                      }}
+                    >
+                      <Share2 size={17} />
+                    </button>
+                  )}
                 <button
                   className="manage-icon-button"
                   aria-label={`Edit ${item.name}`}
                   onClick={() => {
                     setEditing(item.id);
                     setAdding(false);
+                    setSharingDeviceId(null);
                     setName(item.name);
                     setRoom(item.room);
                     setError("");
@@ -697,9 +1020,10 @@ export default function Devices() {
                 <button
                   className="manage-icon-button"
                   aria-label={`Remove ${item.name}`}
-                  title="Remove device"
+                  title={item.shared ? "Leave shared device" : "Remove device"}
                   onClick={() => {
                     if (editing === item.id) setEditing(null);
+                    if (sharingDeviceId === item.id) setSharingDeviceId(null);
                     removeDevice(item.id);
                   }}
                 >
@@ -713,7 +1037,12 @@ export default function Devices() {
               </span>
               <div>
                 <h2>{item.name}</h2>
-                <p className="muted">{item.room}</p>
+                <p className="muted">
+                  {item.room}
+                  {item.shared && item.sharedBy
+                    ? ` · Shared by ${item.sharedBy}`
+                    : ""}
+                </p>
               </div>
             </div>
             <div className="manage-meta">

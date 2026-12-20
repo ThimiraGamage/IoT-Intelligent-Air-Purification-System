@@ -3,6 +3,8 @@
 #include <SPI.h>
 #include <SD.h>
 #include <WiFi.h>
+#include <WebServer.h>
+#include <DNSServer.h>
 #include <Preferences.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -43,13 +45,20 @@
 // Hold BOOT button (GPIO 0) for 3s to clear saved Wi-Fi and restart BLE provisioning
 #define WIFI_RESET_PIN 0
 
-// 4-wire PC/CPU PWM Fan (Intel 25 kHz PWM spec)
-// Pin 1 (Black)      -> 12V PSU GND + ESP32 GND (common ground required)
-// Pin 2 (Yellow/Red) -> External +12V power supply (NEVER connect 12V to ESP32)
-// Pin 3 (Green/Yel)  -> GPIO 26 (Tachometer open-collector output, 2 pulses/rev)
-// Pin 4 (Blue)       -> GPIO 25 (25 kHz 3.3V PWM speed control)
-#define FAN_PWM_PIN 25
-#define FAN_TACH_PIN 26
+// Dual 4-wire PC/CPU PWM Fans (Intel 25 kHz PWM spec)
+// Both fans:
+//   Pin 1 (Black)      -> 12V PSU GND + ESP32 GND (star common ground at 12V PSU)
+//   Pin 2 (Yellow/Red) -> External +12V power supply (NEVER connect 12V to ESP32)
+// Fan 1:
+//   Pin 4 (Blue PWM)   -> GPIO 25 (25 kHz PWM, floats to INPUT at TURBO/100%)
+//   Pin 3 (Green Tach) -> GPIO 17 (optional RPM input, 2 pulses/rev)
+// Fan 2:
+//   Pin 4 (Blue PWM)   -> GPIO 26 (25 kHz PWM, floats to INPUT at TURBO/100%)
+//   Pin 3 (Green Tach) -> GPIO 16 (optional RPM input, 2 pulses/rev)
+#define FAN1_PWM_PIN 25
+#define FAN2_PWM_PIN 26
+#define FAN1_TACH_PIN 17
+#define FAN2_TACH_PIN 16
 static const uint32_t FAN_PWM_FREQ_HZ = 25000;
 static const uint8_t FAN_PWM_RES_BITS = 8;
 
@@ -80,6 +89,11 @@ static BLECharacteristic* pSerialChar = nullptr;
 static BLECharacteristic* pWifiChar = nullptr;
 static BLECharacteristic* pStatusChar = nullptr;
 static bool bleAdvertising = false;
+
+static WebServer setupServer(80);
+static DNSServer setupDns;
+static bool setupPortalActive = false;
+static String setupApSsid = "";
 
 static char errorMessage[64];
 static int16_t error;
@@ -123,19 +137,28 @@ static unsigned long resetHoldStartMs = 0;
 static bool purifierPower = true;
 static String purifierMode = "auto";
 static uint8_t purifierManualFanSpeed = 2;
+static uint8_t purifierManualFanPct = 50;
+static uint8_t purifierTargetFanPct = 25;
+static float purifierCurrentFanPct = 0.0f;
 static uint8_t purifierActiveFanSpeed = 1;
-static String purifierStageLabel = "AUTO - QUIET";
+static String purifierStageLabel = "AUTO - 25%";
 static bool purifierUv = false;
 static bool purifierAroma = false;
 static bool purifierChildLock = false;
 static uint8_t purifierBrightness = 100;
 
-static volatile uint32_t fanTachPulses = 0;
+static volatile uint32_t fan1TachPulses = 0;
+static volatile uint32_t fan2TachPulses = 0;
 static unsigned long lastFanRpmMs = 0;
+static unsigned long lastFanRampMs = 0;
+static uint16_t purifierFan1Rpm = 0;
+static uint16_t purifierFan2Rpm = 0;
 static uint16_t purifierFanRpm = 0;
 static uint8_t purifierFanDutyPct = 0;
-static int8_t lastAppliedFanStage = -1;
-static bool fanPwmAttached = false;
+static int16_t lastLoggedFanTargetPct = -1;
+static int16_t lastAppliedFanDuty = -1;
+static bool fan1PwmAttached = false;
+static bool fan2PwmAttached = false;
 
 static unsigned long lastControlPollMs = 0;
 static unsigned long noticeClearAtMs = 0;
@@ -181,49 +204,96 @@ static SensorSnapshot lastSnapshot = {};
 static bool hasSensorSnapshot = false;
 static unsigned long lastDisplayRefreshMs = 0;
 
-static void IRAM_ATTR onFanTachPulse() {
-  fanTachPulses++;
+static void IRAM_ATTR onFan1TachPulse() {
+  fan1TachPulses++;
+}
+
+static void IRAM_ATTR onFan2TachPulse() {
+  fan2TachPulses++;
+}
+
+static uint8_t fanPctToStage(uint8_t pct) {
+  if (pct == 0) return 0;
+  if (pct <= 28) return 1;
+  if (pct <= 48) return 2;
+  if (pct <= 68) return 3;
+  if (pct <= 88) return 4;
+  return 5;
+}
+
+static void applySingleFanPwmPct(uint8_t pin, bool& attached, uint8_t pct) {
+  if (pct >= 100) {
+    // Release pin to high-impedance INPUT (floating) at 100% so the
+    // fan's internal 5V pull-up drives true 100% max RPM instead of 3.3V clamp.
+    if (attached) {
+      ledcDetach(pin);
+      attached = false;
+    }
+    pinMode(pin, INPUT);
+  } else {
+    if (!attached) {
+      if (ledcAttach(pin, FAN_PWM_FREQ_HZ, FAN_PWM_RES_BITS)) {
+        attached = true;
+      } else {
+        Serial.printf("PWM Fan warning: ledcAttach failed on GPIO %u\n", pin);
+        return;
+      }
+    }
+    uint32_t duty = (static_cast<uint32_t>(pct) * 255U + 50U) / 100U;
+    ledcWrite(pin, duty);
+  }
+}
+
+static void applyFanPwmImmediate(uint8_t pct) {
+  uint8_t clamped = constrain(pct, 0, 100);
+  if (static_cast<int16_t>(clamped) == lastAppliedFanDuty) return;
+  lastAppliedFanDuty = static_cast<int16_t>(clamped);
+  applySingleFanPwmPct(FAN1_PWM_PIN, fan1PwmAttached, clamped);
+  applySingleFanPwmPct(FAN2_PWM_PIN, fan2PwmAttached, clamped);
+  purifierFanDutyPct = clamped;
 }
 
 static void applyFanPwmOutput() {
-  static const uint8_t STAGE_DUTY_PCT[6] = { 0, 30, 50, 72, 88, 100 };
-  uint8_t stage = purifierPower ? constrain(purifierActiveFanSpeed, 0, 5) : 0;
-  uint8_t pct = STAGE_DUTY_PCT[stage];
-
-  if (stage >= 5) {
-    // Release GPIO 25 to high-impedance INPUT (floating) at TURBO/100% so the
-    // fan's internal 5V pull-up drives true 100% max RPM instead of 3.3V clamp.
-    if (fanPwmAttached) {
-      ledcDetach(FAN_PWM_PIN);
-      fanPwmAttached = false;
-    }
-    pinMode(FAN_PWM_PIN, INPUT);
-  } else {
-    if (!fanPwmAttached) {
-      ledcAttach(FAN_PWM_PIN, FAN_PWM_FREQ_HZ, FAN_PWM_RES_BITS);
-      fanPwmAttached = true;
-    }
-    uint32_t duty = (static_cast<uint32_t>(pct) * 255U + 50U) / 100U;
-    ledcWrite(FAN_PWM_PIN, duty);
-  }
-
-  purifierFanDutyPct = pct;
-  if (static_cast<int8_t>(stage) != lastAppliedFanStage) {
-    lastAppliedFanStage = static_cast<int8_t>(stage);
-    Serial.printf("PWM Fan -> Stage %u (%u%% %s on GPIO %d)\n",
-                  stage,
-                  pct,
-                  (stage >= 5) ? "MAX/FLOAT" : "duty @ 25 kHz",
-                  FAN_PWM_PIN);
+  uint8_t target = purifierPower ? constrain(purifierTargetFanPct, 0, 100) : 0;
+  if (static_cast<int16_t>(target) != lastLoggedFanTargetPct) {
+    lastLoggedFanTargetPct = static_cast<int16_t>(target);
+    Serial.printf("PWM Fans (x2) -> Target %u%% (%s on GPIO %d & %d)\n",
+                  target,
+                  (target >= 100) ? "MAX/FLOAT" : "smooth 25 kHz PWM",
+                  FAN1_PWM_PIN,
+                  FAN2_PWM_PIN);
   }
 }
 
+static void tickFanPwmRamp() {
+  unsigned long now = millis();
+  if (now - lastFanRampMs < 40) return;
+  lastFanRampMs = now;
+
+  float target = purifierPower ? static_cast<float>(constrain(purifierTargetFanPct, 0, 100)) : 0.0f;
+  float diff = target - purifierCurrentFanPct;
+  if (fabsf(diff) <= 2.0f) {
+    purifierCurrentFanPct = target;
+  } else {
+    purifierCurrentFanPct += (diff > 0.0f) ? 2.0f : -2.0f;
+  }
+  uint8_t outPct = static_cast<uint8_t>(constrain(lroundf(purifierCurrentFanPct), 0L, 100L));
+  applyFanPwmImmediate(outPct);
+}
+
 static void initPwmFan() {
-  fanPwmAttached = false;
-  pinMode(FAN_TACH_PIN, INPUT_PULLUP);
-  attachInterrupt(digitalPinToInterrupt(FAN_TACH_PIN), onFanTachPulse, FALLING);
+  fan1PwmAttached = false;
+  fan2PwmAttached = false;
+  pinMode(FAN1_TACH_PIN, INPUT_PULLUP);
+  pinMode(FAN2_TACH_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(FAN1_TACH_PIN), onFan1TachPulse, FALLING);
+  attachInterrupt(digitalPinToInterrupt(FAN2_TACH_PIN), onFan2TachPulse, FALLING);
   lastFanRpmMs = millis();
-  lastAppliedFanStage = -1;
+  lastFanRampMs = millis();
+  lastLoggedFanTargetPct = -1;
+  lastAppliedFanDuty = -1;
+  purifierCurrentFanPct = static_cast<float>(purifierTargetFanPct);
+  applyFanPwmImmediate(purifierTargetFanPct);
   applyFanPwmOutput();
 }
 
@@ -232,12 +302,20 @@ static void updateFanRpm() {
   unsigned long elapsed = now - lastFanRpmMs;
   if (elapsed < 2000) return;
   noInterrupts();
-  uint32_t pulses = fanTachPulses;
-  fanTachPulses = 0;
+  uint32_t pulses1 = fan1TachPulses;
+  uint32_t pulses2 = fan2TachPulses;
+  fan1TachPulses = 0;
+  fan2TachPulses = 0;
   interrupts();
   lastFanRpmMs = now;
   // Standard 4-wire CPU fans output 2 tachometer pulses per revolution
-  purifierFanRpm = static_cast<uint16_t>((pulses * 30000UL) / elapsed);
+  purifierFan1Rpm = static_cast<uint16_t>((pulses1 * 30000UL) / elapsed);
+  purifierFan2Rpm = static_cast<uint16_t>((pulses2 * 30000UL) / elapsed);
+  if (purifierFan1Rpm > 0 && purifierFan2Rpm > 0) {
+    purifierFanRpm = static_cast<uint16_t>((static_cast<uint32_t>(purifierFan1Rpm) + purifierFan2Rpm) / 2U);
+  } else {
+    purifierFanRpm = (purifierFan1Rpm > 0) ? purifierFan1Rpm : purifierFan2Rpm;
+  }
 }
 
 static DisplaySystemState buildDisplaySystemState() {
@@ -294,6 +372,7 @@ static DisplaySystemState buildDisplaySystemState() {
 
 static void updatePurifierStage(const SensorSnapshot& s) {
   if (!purifierPower) {
+    purifierTargetFanPct = 0;
     purifierActiveFanSpeed = 0;
     purifierStageLabel = "STANDBY";
     applyFanPwmOutput();
@@ -301,40 +380,43 @@ static void updatePurifierStage(const SensorSnapshot& s) {
   }
 
   if (purifierMode == "turbo") {
+    purifierTargetFanPct = 100;
     purifierActiveFanSpeed = 5;
-    purifierStageLabel = "TURBO - MAX";
+    purifierStageLabel = "TURBO - 100%";
   } else if (purifierMode == "sleep") {
+    purifierTargetFanPct = 25;
     purifierActiveFanSpeed = 1;
-    purifierStageLabel = "SLEEP - QUIET";
+    purifierStageLabel = "SLEEP - 25%";
   } else if (purifierMode == "eco") {
+    purifierTargetFanPct = 30;
     purifierActiveFanSpeed = 1;
-    purifierStageLabel = "ECO - GENTLE";
+    purifierStageLabel = "ECO - 30%";
   } else if (purifierMode == "manual") {
-    purifierActiveFanSpeed = constrain(purifierManualFanSpeed, 1, 5);
-    purifierStageLabel = "MANUAL - SPD " + String(purifierActiveFanSpeed);
+    purifierTargetFanPct = constrain(purifierManualFanPct, 0, 100);
+    purifierActiveFanSpeed = fanPctToStage(purifierTargetFanPct);
+    purifierStageLabel = "MANUAL - " + String(purifierTargetFanPct) + "%";
   } else {
     purifierMode = "auto";
     if (!hasSensorSnapshot || sps30Calibrating || !s.sps30Ok) {
+      purifierTargetFanPct = 25;
       purifierActiveFanSpeed = 1;
-      purifierStageLabel = sps30Calibrating ? "AUTO - PURGING" : "AUTO - QUIET";
+      purifierStageLabel = sps30Calibrating ? "AUTO - PURGING" : "AUTO - 25%";
       applyFanPwmOutput();
       return;
     }
-    float pm25 = s.correctedPm25;
-    int32_t voc = s.sgp41Ok ? s.vocIndex : 0;
-    if (pm25 > 50.0f || voc > 250) {
-      purifierActiveFanSpeed = 5;
-      purifierStageLabel = "AUTO - TURBO";
-    } else if (pm25 > 25.0f || voc > 180) {
-      purifierActiveFanSpeed = 3;
-      purifierStageLabel = "AUTO - HIGH";
-    } else if (pm25 > 9.0f || voc > 130) {
-      purifierActiveFanSpeed = 2;
-      purifierStageLabel = "AUTO - NORMAL";
-    } else {
-      purifierActiveFanSpeed = 1;
-      purifierStageLabel = "AUTO - QUIET";
+    // Continuous proportional curve: PM2.5 (5..55 ug/m3) & VOC Index (100..280) -> 25..100%
+    float pm25 = fmaxf(0.0f, s.correctedPm25);
+    float pmPct = 25.0f;
+    if (pm25 > 5.0f) {
+      pmPct = 25.0f + fminf(1.0f, (pm25 - 5.0f) / 50.0f) * 75.0f;
     }
+    float vocPct = 25.0f;
+    if (s.sgp41Ok && s.vocIndex > 100) {
+      vocPct = 25.0f + fminf(1.0f, static_cast<float>(s.vocIndex - 100) / 180.0f) * 75.0f;
+    }
+    purifierTargetFanPct = static_cast<uint8_t>(constrain(lroundf(fmaxf(pmPct, vocPct)), 25L, 100L));
+    purifierActiveFanSpeed = fanPctToStage(purifierTargetFanPct);
+    purifierStageLabel = "AUTO - " + String(purifierTargetFanPct) + "%";
   }
   applyFanPwmOutput();
 }
@@ -644,6 +726,145 @@ static void stopBleProvisioning() {
   Serial.printf("BLE stopped to free heap for TLS (%u bytes free).\n", ESP.getFreeHeap());
 }
 
+static String htmlEscape(const String& in) {
+  String out;
+  out.reserve(in.length() + 8);
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
+    else out += c;
+  }
+  return out;
+}
+
+static void handlePortalRoot() {
+  int n = WiFi.scanNetworks(false, false);
+  String optionsHtml = "";
+  int shown = 0;
+  for (int i = 0; i < n && shown < 10; i++) {
+    String s = WiFi.SSID(i);
+    if (s.isEmpty()) continue;
+    String safe = htmlEscape(s);
+    optionsHtml += "<button type='button' class='chip' onclick=\"document.getElementById('ssid').value=this.dataset.s\" data-s='" + safe + "'>" + safe + " (" + String(WiFi.RSSI(i)) + " dBm)</button>";
+    shown++;
+  }
+  WiFi.scanDelete();
+
+  String page =
+    "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>OxyNest Wi-Fi Setup</title>"
+    "<style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f1714;color:#edf5f0;padding:20px;}"
+    ".card{max-width:420px;margin:0 auto;background:#16221d;border:1px solid #263930;border-radius:18px;padding:22px;}"
+    "h1{margin:0 0 4px;font-size:22px;color:#6ee7b7;}p{margin:0 0 14px;font-size:14px;color:#a7bdb2;line-height:1.5;}"
+    ".sn{background:#0f1714;border:1px solid #2d473b;border-radius:12px;padding:10px 12px;margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:8px;}"
+    ".sn code{font-size:15px;font-weight:700;color:#fff;letter-spacing:.5px;}"
+    "label{display:block;font-size:13px;margin:10px 0 6px;color:#cde0d6;}"
+    "input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:10px;border:1px solid #2d473b;background:#0f1714;color:#fff;font-size:15px;}"
+    ".btn{width:100%;margin-top:16px;padding:12px;border:0;border-radius:12px;background:#10b981;color:#062318;font-weight:700;font-size:15px;cursor:pointer;}"
+    ".sm{width:auto;margin:0;padding:7px 11px;font-size:12px;border-radius:8px;}"
+    ".chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;}"
+    ".chip{background:#1e3029;color:#d7efe3;border:1px solid #2f4b3e;border-radius:999px;padding:6px 10px;font-size:12px;cursor:pointer;}"
+    "</style></head><body><div class='card'>"
+    "<h1>OxyNest Wi-Fi Setup</h1>"
+    "<p>Connect your purifier to a 2.4 GHz Wi-Fi network. Works directly in iPhone Safari &amp; Android.</p>"
+    "<div class='sn'><div><div style='font-size:11px;color:#8aa69a'>DEVICE SERIAL NUMBER</div><code id='sn'>" + htmlEscape(activeDeviceId) + "</code></div>"
+    "<button type='button' class='btn sm' onclick=\"navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('sn').innerText);this.innerText='Copied!'\">Copy</button></div>";
+  if (optionsHtml.length() > 0) {
+    page += "<label>Nearby 2.4 GHz Wi-Fi networks (tap to fill)</label><div class='chips'>" + optionsHtml + "</div>";
+  }
+  page +=
+    "<form method='POST' action='/save'>"
+    "<label for='ssid'>Wi-Fi Network Name (2.4 GHz SSID)</label>"
+    "<input id='ssid' name='ssid' required maxlength='64' value='" + htmlEscape(savedSsid) + "' placeholder='Home Wi-Fi'>"
+    "<label for='pass'>Wi-Fi Password</label>"
+    "<input id='pass' name='pass' type='password' maxlength='64' placeholder='Wi-Fi password'>"
+    "<button class='btn' type='submit'>Connect Purifier to Wi-Fi</button>"
+    "</form></div></body></html>";
+
+  setupServer.send(200, "text/html", page);
+}
+
+static void handlePortalSave() {
+  String ssid = setupServer.arg("ssid");
+  String pass = setupServer.arg("pass");
+  ssid.trim();
+  pass.trim();
+  if (ssid.isEmpty()) {
+    setupServer.send(400, "text/plain", "SSID is required");
+    return;
+  }
+  pendingSsid = ssid;
+  pendingPass = pass;
+  pendingBleProvision = true;
+
+  String donePage =
+    "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>Connecting OxyNest...</title>"
+    "<style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f1714;color:#edf5f0;padding:24px;}"
+    ".card{max-width:420px;margin:0 auto;background:#16221d;border:1px solid #263930;border-radius:18px;padding:22px;}"
+    "h1{margin:0 0 8px;font-size:21px;color:#6ee7b7;}p{font-size:14px;color:#b9cfc4;line-height:1.55;}"
+    "code{display:inline-block;background:#0f1714;padding:6px 10px;border-radius:8px;color:#fff;font-size:15px;font-weight:700;}"
+    "</style></head><body><div class='card'>"
+    "<h1>Connecting to " + htmlEscape(ssid) + "...</h1>"
+    "<p>Your OxyNest purifier is joining your Wi-Fi now. Check the purifier display for <strong>Cloud sync ON</strong>.</p>"
+    "<p>Reconnect your phone to your normal Wi-Fi, open <strong>iot-air-purifier-8f165.web.app</strong>, go to <strong>Devices &rarr; Manual S/N entry</strong>, and enter:</p>"
+    "<p><code>" + htmlEscape(activeDeviceId) + "</code></p>"
+    "</div></body></html>";
+  setupServer.send(200, "text/html", donePage);
+}
+
+static void handlePortalRedirect() {
+  setupServer.sendHeader("Location", "http://192.168.4.1/", true);
+  setupServer.send(302, "text/plain", "");
+}
+
+static void startSetupPortal() {
+  if (setupPortalActive) return;
+  String suffix = (deviceSerial.length() >= 4)
+                    ? deviceSerial.substring(deviceSerial.length() - 4)
+                    : String("0000");
+  setupApSsid = "OxyNest-Setup-" + suffix;
+
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP(setupApSsid.c_str());
+  delay(150);
+
+  setupDns.start(53, "*", WiFi.softAPIP());
+  setupServer.on("/", HTTP_GET, handlePortalRoot);
+  setupServer.on("/save", HTTP_POST, handlePortalSave);
+  setupServer.on("/hotspot-detect.html", HTTP_GET, handlePortalRoot);
+  setupServer.on("/generate_204", HTTP_GET, handlePortalRedirect);
+  setupServer.on("/connecttest.txt", HTTP_GET, handlePortalRedirect);
+  setupServer.onNotFound(handlePortalRedirect);
+  setupServer.begin();
+
+  setupPortalActive = true;
+  Serial.printf("Wi-Fi Setup Portal active: SSID='%s' -> http://%s (S/N: %s)\n",
+                setupApSsid.c_str(),
+                WiFi.softAPIP().toString().c_str(),
+                activeDeviceId.c_str());
+}
+
+static void stopSetupPortal() {
+  if (!setupPortalActive) return;
+  setupServer.stop();
+  setupDns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  setupPortalActive = false;
+  Serial.printf("Wi-Fi Setup Portal stopped (%u bytes free).\n", ESP.getFreeHeap());
+}
+
+static void tickSetupPortal() {
+  if (!setupPortalActive) return;
+  setupDns.processNextRequest();
+  setupServer.handleClient();
+}
+
 static String getIsoUtcTimestamp() {
   struct tm timeinfo;
   if (!getLocalTime(&timeinfo, 10)) {
@@ -689,7 +910,7 @@ static bool connectSta(const String& ssid, const String& pass) {
   Serial.print("Connecting to Wi-Fi: ");
   Serial.println(ssid);
 
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(setupPortalActive ? WIFI_AP_STA : WIFI_STA);
   WiFi.begin(ssid.c_str(), pass.c_str());
 
   unsigned long start = millis();
@@ -866,8 +1087,11 @@ static String buildLivePayload(const SensorSnapshot& s, unsigned long uptimeMs, 
   json += "\"power\":" + String(purifierPower ? "true" : "false") + ",";
   json += "\"mode\":\"" + purifierMode + "\",";
   json += "\"fanSpeed\":" + String(purifierActiveFanSpeed) + ",";
+  json += "\"fanPercent\":" + String(purifierPower ? purifierTargetFanPct : 0) + ",";
   json += "\"fanDutyPct\":" + String(purifierFanDutyPct) + ",";
   json += "\"fanRpm\":" + String(purifierFanRpm) + ",";
+  json += "\"fan1Rpm\":" + String(purifierFan1Rpm) + ",";
+  json += "\"fan2Rpm\":" + String(purifierFan2Rpm) + ",";
   json += "\"uv\":" + String(purifierUv ? "true" : "false") + ",";
   json += "\"aroma\":" + String(purifierAroma ? "true" : "false") + ",";
   json += "\"childLock\":" + String(purifierChildLock ? "true" : "false") + ",";
@@ -953,7 +1177,7 @@ static bool fetchControlFromFirebase() {
     if (body.length() > 2 && body != "null") {
       bool prevPower = purifierPower;
       String prevMode = purifierMode;
-      uint8_t prevFan = purifierManualFanSpeed;
+      uint8_t prevFanPct = purifierManualFanPct;
       bool prevUv = purifierUv;
       bool prevAroma = purifierAroma;
       bool prevLock = purifierChildLock;
@@ -972,8 +1196,14 @@ static bool fetchControlFromFirebase() {
       if (parseJsonBool(body, "childLock", bVal)) purifierChildLock = bVal;
 
       long iVal = 0;
-      if (parseJsonInt(body, "fanSpeed", iVal) && iVal >= 1 && iVal <= 5) {
+      bool hasFanPct = parseJsonInt(body, "fanPercent", iVal) && iVal >= 0 && iVal <= 100;
+      if (hasFanPct) {
+        purifierManualFanPct = static_cast<uint8_t>(iVal);
+        purifierManualFanSpeed = fanPctToStage(purifierManualFanPct);
+      } else if (parseJsonInt(body, "fanSpeed", iVal) && iVal >= 1 && iVal <= 5) {
+        static const uint8_t LEGACY_STAGE_PCT[6] = { 0, 25, 45, 65, 85, 100 };
         purifierManualFanSpeed = static_cast<uint8_t>(iVal);
+        purifierManualFanPct = LEGACY_STAGE_PCT[purifierManualFanSpeed];
       }
       if (parseJsonInt(body, "brightness", iVal) && iVal >= 0 && iVal <= 100) {
         purifierBrightness = static_cast<uint8_t>(iVal);
@@ -986,8 +1216,8 @@ static bool fetchControlFromFirebase() {
         String upperMode = purifierMode;
         upperMode.toUpperCase();
         notice = "Mode -> " + upperMode;
-      } else if (purifierManualFanSpeed != prevFan) {
-        notice = "Fan -> SPD " + String(purifierManualFanSpeed);
+      } else if (purifierManualFanPct != prevFanPct) {
+        notice = "Fan -> " + String(purifierManualFanPct) + "%";
       } else if (purifierUv != prevUv) {
         notice = purifierUv ? "UV-C -> ON" : "UV-C -> OFF";
       } else if (purifierAroma != prevAroma) {
@@ -1002,7 +1232,7 @@ static bool fetchControlFromFirebase() {
         changed = true;
         Serial.printf("App control sync: %s\n", notice.c_str());
         updatePurifierStage(lastSnapshot);
-  Serial.printf("Fan: %s | %u%% PWM | %u RPM\n", purifierStageLabel.c_str(), purifierFanDutyPct, purifierFanRpm);
+  Serial.printf("Fans: %s | %u%% PWM | F1=%u RPM, F2=%u RPM\n", purifierStageLabel.c_str(), purifierFanDutyPct, purifierFan1Rpm, purifierFan2Rpm);
         displaySetNotice(notice.c_str());
         noticeClearAtMs = millis() + 3500;
         displayUpdate(lastSnapshot, buildDisplaySystemState());
@@ -1165,13 +1395,16 @@ static void handlePendingBleProvision() {
     notifyBleStatus("CONNECTED|" + activeDeviceId + "|" + WiFi.localIP().toString());
     displaySetNotice("Cloud sync ON");
     displayUpdate(lastSnapshot, buildDisplaySystemState());
-    delay(1500); // Allow browser to receive BLE notification before freeing BLE heap
+    delay(1500); // Allow browser/portal to receive confirmation before freeing heap
+    stopSetupPortal();
     stopBleProvisioning();
   } else {
     notifyBleStatus("FAILED");
-    displaySetNotice("Wi-Fi failed");
+    displaySetNotice(setupPortalActive ? setupApSsid.c_str() : "Wi-Fi failed");
     displayUpdate(lastSnapshot, buildDisplaySystemState());
-    BLEDevice::startAdvertising();
+    if (bleAdvertising) {
+      BLEDevice::startAdvertising();
+    }
   }
 }
 
@@ -1264,6 +1497,7 @@ void setup() {
   // configured/connected so TLS (Firebase HTTPS) has full internal heap available.
   loadWifiCredentials();
   if (!connectSta(savedSsid, savedPass)) {
+    startSetupPortal();
     startBleProvisioning();
   }
 
@@ -1295,9 +1529,11 @@ void setup() {
 
 void loop() {
   checkWifiResetButton();
+  tickSetupPortal();
   handlePendingBleProvision();
   ensureWifiConnected();
   tickSgp41();
+  tickFanPwmRamp();
   updateFanRpm();
 
   DisplaySystemState sysState = buildDisplaySystemState();
@@ -1305,7 +1541,7 @@ void loop() {
   unsigned long now = millis();
   if (noticeClearAtMs != 0 && now >= noticeClearAtMs) {
     noticeClearAtMs = 0;
-    displaySetNotice(WiFi.status() == WL_CONNECTED ? "Cloud sync ON" : (bleAdvertising ? "BLE pairing..." : "Local only"));
+    displaySetNotice(WiFi.status() == WL_CONNECTED ? "Cloud sync ON" : (setupPortalActive ? setupApSsid.c_str() : (bleAdvertising ? "BLE pairing..." : "Local only")));
     displayUpdate(lastSnapshot, buildDisplaySystemState());
   }
 
@@ -1333,9 +1569,9 @@ void loop() {
   lastSnapshot = snapshot;
   hasSensorSnapshot = true;
   updatePurifierStage(lastSnapshot);
-  Serial.printf("Fan: %s | %u%% PWM | %u RPM\n", purifierStageLabel.c_str(), purifierFanDutyPct, purifierFanRpm);
+  Serial.printf("Fans: %s | %u%% PWM | F1=%u RPM, F2=%u RPM\n", purifierStageLabel.c_str(), purifierFanDutyPct, purifierFan1Rpm, purifierFan2Rpm);
   if (noticeClearAtMs == 0) {
-    displaySetNotice(WiFi.status() == WL_CONNECTED ? "Cloud sync ON" : (bleAdvertising ? "BLE pairing..." : "Local only"));
+    displaySetNotice(WiFi.status() == WL_CONNECTED ? "Cloud sync ON" : (setupPortalActive ? setupApSsid.c_str() : (bleAdvertising ? "BLE pairing..." : "Local only")));
   }
   lastDisplayRefreshMs = now;
   displayUpdate(lastSnapshot, buildDisplaySystemState());

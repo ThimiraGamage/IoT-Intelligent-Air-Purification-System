@@ -23,6 +23,7 @@ interface LiveTelemetryPayload {
     power?: boolean;
     mode?: Device["mode"];
     fanSpeed?: number;
+    fanPercent?: number;
     uv?: boolean;
     aroma?: boolean;
     childLock?: boolean;
@@ -58,6 +59,7 @@ import {
   saveUserProfileInRtdb,
   saveUserSettingsInRtdb,
   subscribeAuthState,
+  subscribeDeviceShareMembershipInRtdb,
   subscribeRtdbValue,
   subscribeUserDevicesInRtdb,
   subscribeUserSettingsInRtdb,
@@ -74,6 +76,7 @@ import {
 } from "../mock/data";
 import {
   confirmedDeviceState,
+  fanStageToPercent,
   shouldRunRule,
   validateCommand,
 } from "./automation";
@@ -138,8 +141,12 @@ export class DemoAirService implements AirService, AppActions {
   private liveCalibrating = new Map<string, number | null>();
   private liveAvailability = new Map<string, Partial<Record<SensorKey, boolean>>>();
   private rtdbUnsubs = new Map<string, () => void>();
+  private shareGuardUnsubs = new Map<string, () => void>();
   private lastControlSentAt = new Map<string, number>();
+  private autoBoostedDevices = new Set<string>();
+  private suppressAutoBoostReset = false;
   private currentUid: string | null = null;
+  private currentUserEmail: string | null = null;
   private userDevicesUnsub?: () => void;
   private userSettingsUnsub?: () => void;
   private readonly liveCloudMode: boolean;
@@ -272,10 +279,13 @@ export class DemoAirService implements AirService, AppActions {
         this.userSettingsUnsub?.();
         this.userSettingsUnsub = undefined;
         this.currentUid = user?.uid ?? null;
+        this.currentUserEmail = user?.email ?? null;
         if (!user) {
           if (this.liveCloudMode) {
             this.rtdbUnsubs.forEach((unsub) => unsub());
             this.rtdbUnsubs.clear();
+            this.shareGuardUnsubs.forEach((unsub) => unsub());
+            this.shareGuardUnsubs.clear();
             this.liveDevices.clear();
             this.liveAvailability.clear();
             this.liveCalibrating.clear();
@@ -368,6 +378,8 @@ export class DemoAirService implements AirService, AppActions {
                   id: normalizedId,
                   name: cd.name,
                   room: cd.room,
+                  shared: cd.shared,
+                  sharedBy: cd.sharedBy,
                   firmware:
                     existing.firmware === "0.9.4-demo"
                       ? "1.0.0"
@@ -379,17 +391,31 @@ export class DemoAirService implements AirService, AppActions {
                 id: normalizedId,
                 name: cd.name,
                 room: cd.room,
+                shared: cd.shared,
+                sharedBy: cd.sharedBy,
                 firmware: "1.0.0",
                 online: false,
                 operatingHours: 0,
                 filterLife: 100,
               };
             });
+            this.shareGuardUnsubs.forEach((unsub) => unsub());
+            this.shareGuardUnsubs.clear();
             for (const d of nextDevices) {
               if (!this.histories.has(d.id)) {
                 this.histories.set(d.id, []);
               }
               this.subscribeDeviceRtdb(d.id);
+              if (d.shared && user.email) {
+                const unsubGuard = subscribeDeviceShareMembershipInRtdb(
+                  d.id,
+                  user.email,
+                  () => {
+                    this.removeDevice(d.id);
+                  },
+                );
+                this.shareGuardUnsubs.set(d.id, unsubGuard);
+              }
             }
             const nextSelectedId = nextDevices.some(
               (d) => d.id === this.state.selectedDeviceId,
@@ -680,6 +706,13 @@ export class DemoAirService implements AirService, AppActions {
           payload.control.fanSpeed <= 5
             ? payload.control.fanSpeed
             : d.fanSpeed;
+        const nextFanPercent =
+          typeof payload.control.fanPercent === "number" &&
+          Number.isFinite(payload.control.fanPercent) &&
+          payload.control.fanPercent >= 0 &&
+          payload.control.fanPercent <= 100
+            ? Math.round(payload.control.fanPercent)
+            : d.fanPercent;
         const nextUv =
           typeof payload.control.uv === "boolean"
             ? (nextPower && d.interlockClosed ? payload.control.uv : false)
@@ -705,6 +738,7 @@ export class DemoAirService implements AirService, AppActions {
           power: nextPower,
           mode: nextMode,
           fanSpeed: nextFan,
+          fanPercent: nextFanPercent,
           uv: nextUv,
           aroma: nextAroma,
           childLock: nextChildLock,
@@ -783,6 +817,13 @@ export class DemoAirService implements AirService, AppActions {
         control.fanSpeed <= 5
           ? control.fanSpeed
           : d.fanSpeed;
+      const nextFanPercent =
+        typeof control.fanPercent === "number" &&
+        Number.isFinite(control.fanPercent) &&
+        control.fanPercent >= 0 &&
+        control.fanPercent <= 100
+          ? Math.round(control.fanPercent)
+          : d.fanPercent;
       const nextUv =
         typeof control.uv === "boolean"
           ? (nextPower && d.interlockClosed ? control.uv : false)
@@ -802,6 +843,7 @@ export class DemoAirService implements AirService, AppActions {
         nextPower !== d.power ||
         nextMode !== d.mode ||
         nextFan !== d.fanSpeed ||
+        nextFanPercent !== d.fanPercent ||
         nextUv !== d.uv ||
         nextAroma !== d.aroma ||
         nextChildLock !== d.childLock ||
@@ -813,6 +855,7 @@ export class DemoAirService implements AirService, AppActions {
           power: nextPower,
           mode: nextMode,
           fanSpeed: nextFan,
+          fanPercent: nextFanPercent,
           uv: nextUv,
           aroma: nextAroma,
           childLock: nextChildLock,
@@ -953,6 +996,38 @@ export class DemoAirService implements AirService, AppActions {
   };
 
   private evaluateRules(device: Device, latest: HistoryPoint, now: number) {
+    // Automatically return rule-boosted Turbo back to Auto once air quality recovers (25% hysteresis)
+    if (
+      this.autoBoostedDevices.has(device.id) &&
+      device.online &&
+      device.power &&
+      device.mode === "turbo" &&
+      this.deviceCommands.get(device.id)?.status !== "pending"
+    ) {
+      const turboSensorRules = this.state.rules.filter(
+        (r) =>
+          r.enabled &&
+          r.action === "turbo" &&
+          (r.sensor === "pm25" || r.sensor === "aqi"),
+      );
+      const recovered = turboSensorRules.every(
+        (r) => latest[r.sensor as "pm25" | "aqi"] <= r.threshold * 0.75,
+      );
+      if (recovered) {
+        this.autoBoostedDevices.delete(device.id);
+        this.addNotification(
+          "Returned to Auto mode",
+          `${device.name} air quality recovered (PM2.5 ${latest.pm25.toFixed(1)} µg/m³). Returning from Turbo to Auto mode.`,
+          "success",
+          "automation",
+        );
+        this.suppressAutoBoostReset = true;
+        this.sendCommand({ mode: "auto", power: true });
+        this.suppressAutoBoostReset = false;
+        return;
+      }
+    }
+
     for (const rule of this.state.rules) {
       const key = `${device.id}:${rule.id}`;
       const cooldown = rule.sensor === "time" ? 20 * 3600000 : 10 * 60000;
@@ -969,12 +1044,22 @@ export class DemoAirService implements AirService, AppActions {
       this.cooldown.set(key, now);
       this.addNotification(
         "Automation activated",
-        `${rule.name}: ${rule.action === "notify" ? "your configured condition was detected" : `${rule.action} mode requested`} for ${device.name}. Demo rule execution.`,
+        `${rule.name}: ${rule.action === "notify" ? "your configured condition was detected" : `${rule.action} mode requested`} for ${device.name}.`,
         "info",
         "automation",
       );
-      if (rule.action !== "notify")
+      if (rule.action !== "notify") {
+        if (
+          rule.action === "turbo" &&
+          (rule.sensor === "pm25" || rule.sensor === "aqi") &&
+          device.mode === "auto"
+        ) {
+          this.autoBoostedDevices.add(device.id);
+        }
+        this.suppressAutoBoostReset = true;
         this.sendCommand({ mode: rule.action, power: true });
+        this.suppressAutoBoostReset = false;
+      }
     }
   }
 
@@ -1008,6 +1093,12 @@ export class DemoAirService implements AirService, AppActions {
   sendCommand = (patch: Partial<Device>) => {
     const device = this.selected();
     if (!device) return;
+    if (
+      !this.suppressAutoBoostReset &&
+      (patch.mode !== undefined || patch.power === false)
+    ) {
+      this.autoBoostedDevices.delete(device.id);
+    }
     if (this.deviceCommands.get(device.id)?.status === "pending") {
       this.notify(
         "This device already has a command awaiting a simulated acknowledgement.",
@@ -1066,6 +1157,8 @@ export class DemoAirService implements AirService, AppActions {
           power: confirmed.power,
           mode: confirmed.mode,
           fanSpeed: confirmed.fanSpeed,
+          fanPercent:
+            confirmed.fanPercent ?? fanStageToPercent(confirmed.fanSpeed),
           uv: confirmed.uv,
           aroma: confirmed.aroma,
           childLock: confirmed.childLock,
@@ -1252,7 +1345,11 @@ export class DemoAirService implements AirService, AppActions {
     );
 
     if (this.currentUid && /^AERIS-[A-F0-9]{8,12}$/.test(deviceId)) {
-      void removeDeviceInRtdb(this.currentUid, deviceId).catch(() => {});
+      void removeDeviceInRtdb(
+        this.currentUid,
+        deviceId,
+        this.currentUserEmail ?? undefined,
+      ).catch(() => {});
     }
     this.notify(`${target.name} removed.`);
   };

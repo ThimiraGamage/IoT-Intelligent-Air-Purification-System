@@ -14,6 +14,7 @@ const Maintenance = lazy(() => import("./pages/Maintenance"));
 const Energy = lazy(() => import("./pages/Energy"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Auth = lazy(() => import("./pages/Auth"));
+const ResetPassword = lazy(() => import("./pages/ResetPassword"));
 
 class ErrorBoundary extends Component<
   { children: ReactNode },
@@ -63,6 +64,8 @@ export default function App() {
           <Route path="/login" element={<Auth />} />
           <Route path="/register" element={<Auth />} />
           <Route path="/forgot-password" element={<Auth />} />
+          <Route path="/reset-password" element={<ResetPassword />} />
+          <Route path="/auth/action" element={<ResetPassword />} />
           <Route element={<Layout />}>
             <Route index element={<Overview />} />
             <Route path="monitoring" element={<Monitoring />} />

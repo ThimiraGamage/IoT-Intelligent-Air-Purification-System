@@ -211,7 +211,7 @@ static void drawCenteredText(
   tft.setFont(nullptr);
 }
 
-// Fast 6-degree step thick arc (~3x faster than 2-degree step, still continuous at r=35)
+// Smooth 3-degree step thick arc (1.8 px spacing at r=35 -> zero stray edge pixels)
 static void drawThickArc(
   int16_t cx,
   int16_t cy,
@@ -222,7 +222,7 @@ static void drawThickArc(
   uint16_t color
 ) {
   if (endDeg <= startDeg) return;
-  const float step = 6.0f;
+  const float step = 3.0f;
   int halfT = thickness / 2;
   for (float deg = static_cast<float>(startDeg); deg <= static_cast<float>(endDeg); deg += step) {
     float rad = deg * 0.0174532925f;
@@ -437,6 +437,10 @@ static void drawHeroCard(const SensorSnapshot& s, const DisplaySystemState& sys,
       drawThickArc(cx, cy, 35, 6, heroArcCache.endDeg, endDeg, accent);
     } else {
       if (!force) {
+        // Erase any stray edge pixels from prior arc (e.g. cyan calibration sweep) before repainting track
+        if (heroArcCache.valid && heroArcCache.endDeg > 135) {
+          drawThickArc(cx, cy, 35, 8, 135, heroArcCache.endDeg, COL_PANEL);
+        }
         drawThickArc(cx, cy, 35, 6, 135, 405, COL_TRACK);
       }
       if (endDeg > 135) {
