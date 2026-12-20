@@ -9,7 +9,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_COLOR_INDEX
-from docx.oxml import OxmlElement
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import Cm, Pt, RGBColor
 from docx.table import Table
@@ -217,6 +217,53 @@ def set_widths(tbl, widths_cm):
             c.width = Cm(w)
 
 
+OMML_NS = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+
+
+def _esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def mr(text, upright=False):
+    """Math run. Plain (upright) text for functions, units and multi-letter names."""
+    sty = '<m:rPr><m:sty m:val="p"/></m:rPr>' if upright else ""
+    return f'<m:r>{sty}<m:t xml:space="preserve">{_esc(text)}</m:t></m:r>'
+
+
+def sub_(base, subscript):
+    return f"<m:sSub><m:e>{base}</m:e><m:sub>{subscript}</m:sub></m:sSub>"
+
+
+def frac(num, den):
+    return f"<m:f><m:num>{num}</m:num><m:den>{den}</m:den></m:f>"
+
+
+def paren(inner):
+    return f"<m:d><m:e>{inner}</m:e></m:d>"
+
+
+def equation(after, omml_inner, number):
+    """Insert a real Word (OMML) equation after a paragraph, with an optional (n) label on the right."""
+    from docx.enum.text import WD_TAB_ALIGNMENT
+    p = insert_after(after, "", style=after.style)
+    p.paragraph_format.space_before = Pt(2)
+    p.paragraph_format.space_after = Pt(4)
+    p.paragraph_format.line_spacing = 1.0
+    math = parse_xml(f"<m:oMath {OMML_NS}>{omml_inner}</m:oMath>")
+    if number is None:
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p._p.append(math)
+        return p
+    ts = p.paragraph_format.tab_stops
+    ts.add_tab_stop(Cm(8), WD_TAB_ALIGNMENT.CENTER)
+    ts.add_tab_stop(Cm(16), WD_TAB_ALIGNMENT.RIGHT)
+    p.add_run().add_tab()
+    p._p.append(math)
+    p.add_run().add_tab()
+    p.add_run(f"({number})")
+    return p
+
+
 def picture_paragraph(p, path, width_cm):
     for r in list(p.runs):
         r._r.getparent().remove(r._r)
@@ -421,19 +468,43 @@ def main():
     ])
     s1 = find_after(doc, "3.3 Detailed design and verification", "[Sub-system 1].")
     set_text(s1, "**Sensing and data processing.** The RH correction uses the κ-Köhler growth factor GF [@diantonio, @petters]:")
-    eq1 = insert_after(s1, "GF = 1 + κ·a_w / (1 − a_w),   a_w = min(RH, 98 %) / 100,   PM_corr = PM_raw / GF          (1)")
-    eq1.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    t1 = insert_after(eq1, "with κ = 0.15. Clamping a_w at 0.98 avoids the singularity at saturation. At RH = 80 %, "
-        "GF = 1.60, so a raw 32.0 µg/m³ becomes 20.0 µg/m³, which is AQI 71 (Moderate) by the 2024 EPA breakpoints, "
-        "using I = (I_hi − I_lo)/(BP_hi − BP_lo)·(C − BP_lo) + I_lo  (2) [@epa]. The ESP32 output matched this hand "
-        "calculation, and the logged growth factors follow Eq. (1) exactly.")
+    eq1 = equation(s1, "".join([
+        mr("GF = 1 + κ·"), frac(sub_(mr("a"), mr("w", True)), mr("1 − ") + sub_(mr("a"), mr("w", True))),
+        mr(",    "), sub_(mr("a"), mr("w", True)), mr(" = "), mr("min", True),
+        paren(mr("RH, 98 %", True)), mr(" / 100,    "),
+        sub_(mr("PM", True), mr("corr", True)), mr(" = "),
+        frac(sub_(mr("PM", True), mr("raw", True)), mr("GF")),
+    ]), 1)
+    t1 = insert_after(eq1, "with κ = 0.15. Clamping a_w at 0.98 avoids the singularity at saturation. The AQI follows "
+        "the US EPA piecewise-linear formula [@epa]:")
+    eq2 = equation(t1, "".join([
+        mr("I = "), frac(sub_(mr("I"), mr("hi", True)) + mr(" − ") + sub_(mr("I"), mr("lo", True)),
+                         sub_(mr("BP", True), mr("hi", True)) + mr(" − ") + sub_(mr("BP", True), mr("lo", True))),
+        mr("·"), paren(mr("C − ") + sub_(mr("BP", True), mr("lo", True))), mr(" + "), sub_(mr("I"), mr("lo", True)),
+    ]), 2)
+    t1b = insert_after(eq2, "where C is the PM2.5 concentration and BP and I are the breakpoint concentrations and "
+        "index values that bound C. At RH = 80 %, GF = 1.60, so a raw 32.0 µg/m³ becomes 20.0 µg/m³, which is AQI 71 "
+        "(Moderate) by the 2024 breakpoints. The ESP32 output matched this hand calculation, and the logged growth "
+        "factors follow Eq. (1) exactly.")
     s2 = find_after(doc, "3.3 Detailed design and verification", "[Sub-system 2].")
+    s2.paragraph_format.keep_with_next = True
     set_text(s2, "**Fan control.** In AUTO mode the duty is the larger of a PM term and a VOC term, limited to 25–100 %:")
-    eq3a = insert_after(s2, "D_PM = 25 + 75·min(1, (PM2.5 − 5)/50) %,    D_VOC = 25 + 75·min(1, (VOC − 100)/180) %")
-    eq3a.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    # move the fan paragraph below the AQI explanation
+    t1b._p.addnext(s2._p)
+    pm_term = "".join([
+        sub_(mr("D"), mr("PM", True)), mr(" = 25 + 75·"), mr("min", True),
+        paren(mr("1, ") + frac(mr("PM2.5 − 5", True), mr("50", True))), mr(" %", True),
+    ])
+    voc_term = "".join([
+        sub_(mr("D"), mr("VOC", True)), mr(" = 25 + 75·"), mr("min", True),
+        paren(mr("1, ") + frac(mr("VOC − 100", True), mr("180", True))), mr(" %", True),
+    ])
+    eq3a = equation(s2, pm_term + mr(",      ") + voc_term, None)
     eq3a.paragraph_format.space_after = Pt(0)
-    eq3 = insert_after(eq3a, "D = max(D_PM, D_VOC)          (3)")
-    eq3.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    eq3 = equation(eq3a, "".join([
+        mr("D = "), mr("max", True),
+        paren(sub_(mr("D"), mr("PM", True)) + mr(", ") + sub_(mr("D"), mr("VOC", True))),
+    ]), 3)
     t2 = insert_after(eq3, "The fans therefore idle quietly in clean air and reach full speed at 55 µg/m³ or a VOC index "
         "of 280. A slew limit of 2 % per 40 ms gives a full 0–100 % ramp in 2 s without current surges. The 25 kHz PWM "
         "follows the Intel 4-wire specification [@intel]; at 100 % the PWM pin is released so the fan's own pull-up gives "
