@@ -40,8 +40,12 @@
     "median": 1.93
   },
   "pm25_reduction_pct": 47.198003159355636,
-  "auto_checked": 481,
-  "auto_agree_pct": 96.67359667359668,
+  "auto_checked": 465,
+  "auto_agree_pct": 100.0,
+  "continuous_switch": "2026-12-19 08:21",
+  "continuous_checked": 16,
+  "continuous_agree_pct": 87.5,
+  "continuous_mean_abs_err": 4.125,
   "fan_rpm_max": 8881.0,
   "modes": {
     "auto": 498,

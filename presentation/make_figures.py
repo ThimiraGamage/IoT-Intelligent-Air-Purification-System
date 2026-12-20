@@ -102,7 +102,19 @@ def fig_pm25(rows):
     plt.close(fig)
 
 
-def fig_auto(rows):
+STAGE_DUTIES = {25, 30, 50, 72, 88, 100}
+
+
+def continuous_switch_time(auto):
+    """First AUTO sample whose duty is not a v1 stage value: the continuous-AUTO firmware is running."""
+    for r in auto:
+        d = num(r["fanDutyPct"])
+        if d is not None and int(d) not in STAGE_DUTIES:
+            return r["t"]
+    return None
+
+
+def fig_auto(rows, switch_t=None):
     auto = [r for r in rows if r["mode"] == "auto" and r["t"]]
     t = [r["t"] for r in auto]
     pm = [num(r["correctedPm25"]) for r in auto]
@@ -125,6 +137,11 @@ def fig_auto(rows):
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax2.get_legend_handles_labels()
     ax.legend(h1 + h2, l1 + l2, loc="lower left", bbox_to_anchor=(0, 1.0), fontsize=8.5, frameon=False, ncol=2)
+    if switch_t:
+        ax.axvline(switch_t, color=TEAL, ls="--", lw=1)
+        ax.text(switch_t, 104, " continuous AUTO firmware →", color=TEAL, fontsize=8, ha="right", va="center")
+    ax.set_title("AUTO mode: staged firmware, then continuous firmware", fontsize=10, color=GREY, loc="left",
+                 pad=30)
     fig.savefig(FIG / "results_auto_fan.png")
     plt.close(fig)
     return auto, rpm
@@ -213,26 +230,28 @@ def fig_block_diagram():
     ax.set_xlim(0, 11)
     ax.set_ylim(0.45, 4.7)
     ax.axis("off")
-    block(ax, 0.05, 1.05, 2.3, 2.6, "Sensing", ["SPS30  PM1/2.5/4/10", "SHT41  T / RH", "SGP41  VOC / NOx index",
-                                               "", "[Planned] reference", "co-location"], GREY)
-    block(ax, 3.0, 0.75, 2.6, 3.2, "ESP32 controller", ["I²C @ 100 kHz", "RH correction (κ-Köhler)",
-                                                        "AQI + TVOC (WELL)", "AUTO threshold control",
-                                                        "BLE Wi-Fi provisioning", "SD-card CSV logging",
-                                                        "[Planned] predictive control"], MAROON)
-    block(ax, 6.25, 2.5, 2.1, 1.45, "Actuation", ["4-wire fan: 25 kHz PWM", "+ tachometer RPM", "UV-C stage (interlocked)"],
-          MAROON_LIGHT)
-    block(ax, 6.25, 0.55, 2.1, 1.6, "Local UI", ["2.8\" ILI9341 TFT", "AQI gauge + 9 tiles", "mode / stage / alerts"],
-          MAROON_LIGHT)
-    block(ax, 9.0, 2.5, 1.95, 1.45, "Firebase", ["RTDB live (5 s)", "history (60 s)", "Auth + Hosting"], TEAL)
-    block(ax, 9.0, 0.55, 1.95, 1.6, "Web dashboard", ["React + Vite", "live / analytics", "remote control"], TEAL)
-    arrow(ax, 2.38, 2.35, 2.97, 2.35, "I²C data")
+    block(ax, 0.05, 1.05, 2.3, 2.6, "Sensing (I²C 0x44/69/59)", ["SHT41  T / RH", "SPS30  PM1/2.5/4/10 + TPS",
+                                                               "SGP41  VOC / NOx index", "",
+                                                               "[Sem 2] reference meter", "co-location"], GREY)
+    block(ax, 3.0, 0.75, 2.6, 3.2, "ESP32 (240 MHz)", ["κ-Köhler RH correction", "US EPA 2024 AQI",
+                                                       "WELL TVOC conversion", "Continuous AUTO + soft ramp",
+                                                       "BLE + SoftAP Wi-Fi setup", "microSD CSV log (VSPI)",
+                                                       "[Sem 2] predictive control"], MAROON)
+    block(ax, 6.25, 2.5, 2.1, 1.45, "Actuation", ["Dual 12 V 4-wire fans", "25 kHz PWM: GPIO 25/26",
+                                                 "[Sem 2] UV-C + interlock"], MAROON_LIGHT)
+    block(ax, 6.25, 0.55, 2.1, 1.6, "Local UI (HSPI)", ["2.8\" ILI9341 TFT", "AQI gauge + 9 tiles",
+                                                        "zero-flicker redraw"], MAROON_LIGHT)
+    block(ax, 9.0, 2.5, 1.95, 1.45, "Firebase", ["/live 5 s · /history 60 s", "/control 1.5 s", "Auth + Hosting"], TEAL)
+    block(ax, 9.0, 0.55, 1.95, 1.6, "OxyNest web app", ["React / TypeScript", "live charts, 0–100 %", "control, sharing"],
+          TEAL)
+    arrow(ax, 2.38, 2.35, 2.97, 2.35, "I²C")
     arrow(ax, 5.63, 3.25, 6.22, 3.25, "PWM")
-    arrow(ax, 6.22, 2.85, 5.63, 2.85, "RPM", lx=0, ly=-0.32)
+    arrow(ax, 6.22, 2.85, 5.63, 2.85, "tach", lx=0, ly=-0.32)
     arrow(ax, 5.63, 1.35, 6.22, 1.35, "SPI")
     ax.plot([4.3, 4.3, 9.97], [3.98, 4.35, 4.35], color=TEAL, lw=1.6, solid_capstyle="butt")
     arrow(ax, 9.97, 4.35, 9.97, 3.98, color=TEAL)
-    ax.text(7.1, 4.4, "Wi-Fi / HTTPS telemetry  ·  remote commands", ha="center", va="bottom", fontsize=8.5,
-            color=TEAL)
+    ax.text(7.1, 4.4, "Wi-Fi · persistent TLS HTTPS: telemetry up, commands down", ha="center", va="bottom",
+            fontsize=8.5, color=TEAL)
     arrow(ax, 9.97, 2.47, 9.97, 2.18, color=TEAL)
     arrow(ax, 9.2, 2.18, 9.2, 2.47, color=TEAL)
     ax.text(9.25, 2.27, "control", fontsize=7.5, color=TEAL, ha="left")
@@ -242,17 +261,17 @@ def fig_block_diagram():
 
 def fig_gantt():
     tasks = [
-        ("Reference co-location + calibration check", 0, 2, "Hardware"),
-        ("UV-C interlock + fan airflow / UV output tests", 0, 2, "Hardware"),
-        ("Data cleaning + Random Forest baseline", 0.5, 2, "Model"),
-        ("LSTM training + chronological validation", 1.5, 2.5, "Model"),
-        ("Predictive fan / UV-C dose controller", 2.5, 1.5, "Control"),
-        ("Threshold vs predictive: PM/TVOC decay, energy", 3, 1.5, "Control"),
-        ("Dissertation writing + final submission", 2.5, 2.5, "Report"),
+        ("HEPA + carbon enclosure, airflow ducting", 0, 1.5, "Hardware"),
+        ("UV-C interlock switch + MOSFET power stage", 0.5, 1.5, "Hardware"),
+        ("Reference co-location: R², RMSE before/after κ", 0.5, 2, "Validation"),
+        ("Data cleaning, Random Forest → LSTM forecast", 1, 2.5, "Model"),
+        ("Chamber CADR/ACH, noise (dBA), power (W)", 2, 2, "Validation"),
+        ("Predictive fan + UV-C dose control vs AUTO", 2.5, 1.5, "Model"),
+        ("Statistics, dissertation + viva", 3, 2, "Report"),
     ]
-    colors = {"Hardware": GREY, "Model": TEAL, "Control": MAROON, "Report": MAROON_LIGHT}
-    milestones = [(2, "Calibrated dataset"), (3.5, "Model selected"), (4.5, "Evaluation complete"),
-                  (5, "Final submission")]
+    colors = {"Hardware": GREY, "Model": TEAL, "Validation": MAROON, "Report": MAROON_LIGHT}
+    milestones = [(1.5, "Enclosure built"), (2.5, "Calibrated dataset"), (4, "CADR + model results"),
+                  (5, "Dissertation + viva")]
     fig, ax = plt.subplots(figsize=(4.6, 3.9))
     for i, (name, start, dur, grp) in enumerate(tasks):
         ax.barh(i, dur, left=start, height=0.6, color=colors[grp], edgecolor="white")
@@ -289,7 +308,8 @@ def main():
     fig_block_diagram()
     fig_gantt()
     fig_pm25(stamped)
-    auto, _ = fig_auto(stamped)
+    switch_t = continuous_switch_time([r for r in stamped if r["mode"] == "auto"])
+    auto, _ = fig_auto(stamped, switch_t)
     fig_growth(stamped)
     fig_env(stamped)
     fig_outliers(all_rows)
@@ -303,13 +323,25 @@ def main():
             return 50
         return 30
 
-    checked = agree = 0
+    def expected_continuous(pm, voc):
+        d_pm = 25 if pm <= 5 else 25 + 75 * min(1, (pm - 5) / 50)
+        d_voc = 25 if voc <= 100 else 25 + 75 * min(1, (voc - 100) / 180)
+        return round(max(d_pm, d_voc))
+
+    checked = agree = c_checked = c_agree = 0
+    c_err = []
     for r in auto:
         pm, voc, duty = num(r["correctedPm25"]), num(r["vocIndex"]) or 0, num(r["fanDutyPct"])
         if pm is None or duty is None:
             continue
-        checked += 1
-        agree += int(expected_stage(pm, voc) == duty)
+        if switch_t and r["t"] >= switch_t:
+            c_checked += 1
+            err = abs(expected_continuous(pm, voc) - duty)
+            c_err.append(err)
+            c_agree += int(err <= 2)
+        else:
+            checked += 1
+            agree += int(expected_stage(pm, voc) == duty)
 
     pm_raw = [v for v in (num(r["pm25"]) for r in rows) if v is not None]
     pm_cor = [v for v in (num(r["correctedPm25"]) for r in rows) if v is not None]
@@ -332,6 +364,10 @@ def main():
         "pm25_reduction_pct": 100 * (1 - stats(pm_cor)["mean"] / stats(pm_raw)["mean"]),
         "auto_checked": checked,
         "auto_agree_pct": 100 * agree / checked if checked else None,
+        "continuous_switch": switch_t.strftime("%Y-%m-%d %H:%M") if switch_t else None,
+        "continuous_checked": c_checked,
+        "continuous_agree_pct": 100 * c_agree / c_checked if c_checked else None,
+        "continuous_mean_abs_err": sum(c_err) / len(c_err) if c_err else None,
         "fan_rpm_max": rpm_max,
         "modes": Counter(r["mode"] for r in rows),
         "all_devices_records": len(all_rows),
