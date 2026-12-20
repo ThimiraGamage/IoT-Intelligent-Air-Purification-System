@@ -66,8 +66,8 @@ SLIDES = [
          "[point to the table]  These are our measurable specifications, and every Semester 1 target is met on the "
          "prototype electronics. Forecasting and UV-C dose control remain Semester 2 objectives.",
      ],
-     "Nimsara will now explain the system design."),
-    ("design", 3, "System design", "nimsara", 70,
+     "Weerasekara will now explain the system design."),
+    ("design", 3, "System design", "weerasekara", 70,
      "Block diagram at the top and three design-choice cards underneath.",
      [
          "[trace the block diagram from left to right]  Three Sensirion sensors, for temperature and humidity, "
@@ -81,9 +81,9 @@ SLIDES = [
          "metre, which is AQI 71. Three: continuous fan control, using the worse of the PM and VOC curves, from "
          "25 to 100 percent with a smooth ramp.",
      ],
-     "Weerasekara will now show what is built."),
-    ("implementation", 4, "Implementation progress", "weerasekara", 50,
-     "Status table (Done / In progress / Planned), problem-solved note, and the main-board schematic on the right.",
+     "Nimsara will now show what is built."),
+    ("implementation", 4, "Implementation progress", "nimsara", 50,
+     "Status table (Done / In progress / Planned), three photo placeholders (sensor node, TFT, web app) and the main-board schematic on the right.",
      [
          "[point to the table]  Everything marked Done is working hardware and software, not simulation: the sensor "
          "node with the correction maths, the TFT display, two PWM fans with continuous control, offline microSD "
@@ -91,11 +91,12 @@ SLIDES = [
          "iPhone portal.",
          "[point to the schematic]  In progress is the main board, with a 15-volt input, battery backup and MOSFET "
          "drivers. PCB layout is next. Semester 2 brings the enclosure, the UV-C interlock and calibration.",
-         "One problem we solved: uploads failed because Bluetooth and the TLS handshake did not both fit in the "
-         "ESP32's memory, so Bluetooth and the setup portal now shut down once Wi-Fi connects.",
+         "[optional, not on the slide, cut if short]  One problem we solved: uploads failed because Bluetooth and "
+         "the TLS handshake did not both fit in the ESP32's memory, so Bluetooth and the setup portal now shut down "
+         "once Wi-Fi connects.",
      ],
      "Let me show the prototype running."),
-    ("video", 5, "Demo video", "weerasekara", 30,
+    ("video", 5, "Demo video", "nimsara", 30,
      "Full-screen video (Fan_Only.mp4). Press play as you start speaking. Trim it to about 30 s beforehand.",
      [
          "[press play]  This is the prototype from power-up. You can see the OxyNest start screen, the sensors "
@@ -117,20 +118,19 @@ SLIDES = [
          f"Data delivery was {S['completeness_pct']:.1f} percent because of Wi-Fi gaps, so we also log to microSD. "
          "Without a reference meter we cannot yet claim accuracy. That is our first Semester 2 test.",
      ],
-     None),
-    ("plan", 7, "Plan for Semester 2", "bopage", 45,
-     "Left: Gantt chart. Right: top risks, budget, ethics and safety.",
+     "Bandara will now present the plan for Semester 2."),
+    ("plan", 7, "Plan for Semester 2", "bandara", 45,
+     "Left: roadmap line and Gantt chart. Right: two top risks, then the ethics and safety line.",
      [
          "[point to the Gantt chart]  Semester 2 has four steps. First, the HEPA and carbon enclosure with a "
-         "hardware-interlocked UV-C stage. Second, calibration against a reference meter, reporting R-squared and "
-         "RMSE. Third, chamber tests for clean-air delivery rate, noise and power, while we train Random Forest and "
-         "LSTM forecasts. Fourth, predictive fan and UV-C control compared with our AUTO baseline, then the "
-         "dissertation.",
-         "[point to risks and budget]  The main risks are no reference meter, too little clean data, and UV-C or "
-         "12-volt safety, with mitigations on the slide. The budget is **LKR 130,000** for Semester 1 and "
-         "**85,000** for Semester 2. [TO ADD: spent and remaining]",
+         "hardware-interlocked UV-C stage. Second, calibration against a reference meter. Third, chamber tests "
+         "for clean-air delivery rate, while we train Random Forest and LSTM forecasts. Fourth, predictive fan and "
+         "UV-C control compared with our AUTO baseline.",
+         "[point to the top risks]  Two main risks. Too little clean data for the LSTM: we keep a microSD backup "
+         "log and are already logging on three units. And UV-C or 12-volt faults: a reed-switch interlock cuts "
+         "the UV-C, and a star ground isolates the fan current. The dashboard is a monitor, not a certified alarm.",
      ],
-     "Bandara will now summarise."),
+     "[Go straight on to the summary, slide 8.]"),
     ("summary", 8, "Summary and acknowledgement", "bandara", 30,
      "Three numbered take-home points, then the acknowledgement box.",
      [
@@ -167,37 +167,23 @@ VIVA = {
          "We would co-locate with a public reference station or borrow a department monitor, and report the "
          "uncertainty honestly. Without any reference we could verify the correction only against its model, not "
          "claim accuracy."),
+        ("How will you measure CADR in Semester 2?",
+         "Sealed-chamber aerosol decay tests with the purifier off, to get the natural decay k_nat, and on at several "
+         "PWM levels, to get k_p. We fit ln(C/C0) = −kt and compute CADR = V (k_p − k_nat), then ACH = CADR/V. We "
+         "benchmark against a reference PM meter at controlled humidity."),
+        ("What are the top risks, and the safety measures?",
+         "Risks: no reference meter, too little clean data for LSTM, and UV-C or 12 V faults. For safety, the UV-C "
+         "stage is enclosed with a hardware reed or micro-switch interlock that cuts power when the housing opens, "
+         "and software cannot override it. The 12 V supply is isolated from the ESP32 rails, and the dashboard is "
+         "labelled as a monitor, not a certified alarm."),
+        ("What is the budget, and how much is spent?",
+         "The concept note budget is LKR 130,000 for Semester 1 and LKR 85,000 for Semester 2, LKR 215,000 in total. "
+         "[TO ADD: spent so far and remaining, from the group's records.]"),
         ("What did you personally do?",
          "[TO ADD: your own contributions, for example firmware integration, analysing the overnight dataset, "
          "preparing the report and presentation. Be specific and name the evidence.]"),
     ],
     "nimsara": [
-        ("Why kappa = 0.15?",
-         "Indoor and urban aerosol is a mixture of weakly hygroscopic organics (kappa about 0.05 to 0.1) and "
-         "moderately hygroscopic salts (about 0.5 to 0.6). Petters and Kreidenweis (2007) give about 0.15 to 0.3 "
-         "for mixed continental or urban aerosol. We chose the conservative lower end so we do not over-correct dry "
-         "dust, and we will fit it against a reference meter in Semester 2."),
-        ("Why do you clamp RH at 98 %?",
-         "As RH approaches 100 %, a_w/(1 − a_w) goes to infinity. Clamping at 98 % prevents a divide-by-zero and is "
-         "valid for non-condensing indoor air. If asked: at 90 % RH the growth factor is 2.35, and at 98 % it is "
-         "8.35, so above about 90 % the correction is very sensitive and we treat those readings with caution."),
-        ("Why Sensirion I2C sensors instead of analog ones like the MQ-135?",
-         "All three share two pins (GPIO 21 and 22) at addresses 0x44, 0x69 and 0x59. Their data are "
-         "factory-calibrated and CRC-8 protected, so ESP32 ADC non-linearity does not matter. They also accept "
-         "commands such as SPS30 fan cleaning and live RH/T compensation for the SGP41."),
-        ("Why is the fan duty the maximum of the PM and VOC curves?",
-         "So the fans respond to whichever pollutant is worse. A cooking event with low PM but high VOC still "
-         "ramps them. Duty runs 25 to 100 %: 25 % at PM2.5 ≤ 5 µg/m³ or VOC index ≤ 100, and 100 % at PM2.5 "
-         "≥ 55 µg/m³ or VOC index ≥ 280. The ramp is 2 % every 40 ms."),
-        ("Why the 2024 EPA AQI, and show the worked example.",
-         "The 2024 revision lowered the PM2.5 'Good' breakpoint to 9.0 µg/m³, so our categories match current EPA "
-         "guidance. Example: RH 80 % gives GF = 1 + 0.15 × 0.8/0.2 = 1.60. A raw 32.0 becomes 20.0 µg/m³. "
-         "AQI = (100 − 51)/(35.4 − 9.1) × (20.0 − 9.1) + 51 ≈ 71, which is Moderate."),
-        ("What did you personally do?",
-         "[TO ADD: your own contributions, for example the correction and AQI maths, planning calibration and the "
-         "Random Forest / LSTM pipeline. Name the evidence.]"),
-    ],
-    "weerasekara": [
         ("Why 25 kHz PWM instead of the Arduino default?",
          "The default is about 1 kHz, which is in the most sensitive range of human hearing and causes motor whine. "
          "The Intel 4-wire fan specification calls for 25 kHz (21 to 28 kHz allowed), which is above hearing."),
@@ -226,6 +212,32 @@ VIVA = {
          "GPIO 19 and 13, which the firmware already uses for the microSD and TFT buses. We will remap one side "
          "before layout. [TO ADD: confirm which side you will change.]"),
         ("What did you personally do?",
+         "[TO ADD: your own contributions, for example the correction and AQI maths, planning calibration and the "
+         "Random Forest / LSTM pipeline. Name the evidence.]"),
+    ],
+    "weerasekara": [
+        ("Why kappa = 0.15?",
+         "Indoor and urban aerosol is a mixture of weakly hygroscopic organics (kappa about 0.05 to 0.1) and "
+         "moderately hygroscopic salts (about 0.5 to 0.6). Petters and Kreidenweis (2007) give about 0.15 to 0.3 "
+         "for mixed continental or urban aerosol. We chose the conservative lower end so we do not over-correct dry "
+         "dust, and we will fit it against a reference meter in Semester 2."),
+        ("Why do you clamp RH at 98 %?",
+         "As RH approaches 100 %, a_w/(1 − a_w) goes to infinity. Clamping at 98 % prevents a divide-by-zero and is "
+         "valid for non-condensing indoor air. If asked: at 90 % RH the growth factor is 2.35, and at 98 % it is "
+         "8.35, so above about 90 % the correction is very sensitive and we treat those readings with caution."),
+        ("Why Sensirion I2C sensors instead of analog ones like the MQ-135?",
+         "All three share two pins (GPIO 21 and 22) at addresses 0x44, 0x69 and 0x59. Their data are "
+         "factory-calibrated and CRC-8 protected, so ESP32 ADC non-linearity does not matter. They also accept "
+         "commands such as SPS30 fan cleaning and live RH/T compensation for the SGP41."),
+        ("Why is the fan duty the maximum of the PM and VOC curves?",
+         "So the fans respond to whichever pollutant is worse. A cooking event with low PM but high VOC still "
+         "ramps them. Duty runs 25 to 100 %: 25 % at PM2.5 ≤ 5 µg/m³ or VOC index ≤ 100, and 100 % at PM2.5 "
+         "≥ 55 µg/m³ or VOC index ≥ 280. The ramp is 2 % every 40 ms."),
+        ("Why the 2024 EPA AQI, and show the worked example.",
+         "The 2024 revision lowered the PM2.5 'Good' breakpoint to 9.0 µg/m³, so our categories match current EPA "
+         "guidance. Example: RH 80 % gives GF = 1 + 0.15 × 0.8/0.2 = 1.60. A raw 32.0 becomes 20.0 µg/m³. "
+         "AQI = (100 − 51)/(35.4 − 9.1) × (20.0 − 9.1) + 51 ≈ 71, which is Moderate."),
+        ("What did you personally do?",
          "[TO ADD: your own contributions, for example the main-board schematic, fan and tachometer wiring, and the "
          "enclosure and UV-C interlock plan. Name the evidence, such as Figure 3.2 and the PCB project.]"),
     ],
@@ -242,19 +254,10 @@ VIVA = {
          f"upgraded to a continuous law at {S['continuous_switch'][11:]} on 19 Dec; after that, {cont_ok} of "
          f"{S['continuous_checked']} samples were within 2 %. The two misses are most likely samples logged while "
          "the duty was still ramping, and we need more continuous-mode data to confirm."),
-        ("How will you measure CADR in Semester 2?",
-         "Sealed-chamber aerosol decay tests with the purifier off, to get the natural decay k_nat, and on at several "
-         "PWM levels, to get k_p. We fit ln(C/C0) = −kt and compute CADR = V (k_p − k_nat), then ACH = CADR/V. We "
-         "benchmark against a reference PM meter at controlled humidity."),
         ("How do you stop AUTO and TURBO switching back and forth?",
          "In continuous AUTO the fan speed changes smoothly with a 2 % per 40 ms ramp. For rule-triggered Turbo boosts "
          "on the dashboard there is a hysteresis band: trigger when C > C_threshold, return to AUTO only when "
          "C ≤ 0.75 × C_threshold."),
-        ("What are the top risks, and the safety measures?",
-         "Risks: no reference meter, too little clean data for LSTM, and UV-C or 12 V faults. For safety, the UV-C "
-         "stage is enclosed with a hardware reed or micro-switch interlock that cuts power when the housing opens, "
-         "and software cannot override it. The 12 V supply is isolated from the ESP32 rails, and the dashboard is "
-         "labelled as a monitor, not a certified alarm."),
         ("Your early data had impossible values. What did you do?",
          "An early bench unit (AERIS-8405) logged PM2.5 values above the SPS30's rated 1,000 µg/m³ range. "
          "So the dataset needs outlier filtering before any modelling. It is shown on backup slide 10."),
@@ -358,6 +361,7 @@ def table(doc, header, rows, widths, size=10):
     for c, h in zip(t.rows[0].cells, header):
         c.paragraphs[0].text = ""
         r = c.paragraphs[0].add_run(h); set_font(r, size, bold=True, color=RGBColor(255, 255, 255))
+        c.paragraphs[0].paragraph_format.keep_with_next = True
         shade(c, "660000")
     for row in rows:
         cells = t.add_row().cells
@@ -464,6 +468,9 @@ def main():
         "remaining, and your own contributions. Do not say a number you have not checked.",
         "Backup slides are hidden. In slide show, type 10 then Enter for results and data, or 11 then Enter for "
         "design details. (The older speaker notes in the deck still say 9 and 10; the video slide moved them.)",
+        "Slide order follows the name tags on the slides: slide 3 Weerasekara, slide 4 Nimsara, slide 7 Bandara. "
+        "The speaker notes inside the deck still list the older order. Slide 3 still says \"backup slide 9\"; "
+        "the results backup is now slide 10. Slide 4 has a [TO ADD] photo placeholder to fill.",
         "Everyone must be able to explain every slide. The viva questions are asked of each member, not only of the "
         "person who presented that slide.",
     ]:
@@ -506,7 +513,7 @@ def main():
             "results": "Slide 6: overnight run, 39.6 down to 20.9 µg/m³ (−47 %), controller follows its rule, "
                        "accuracy still needs a reference meter.",
             "plan": "Slide 7: enclosure and UV-C, calibration, chamber tests and models, then predictive control. "
-                    "Main risk is no reference meter.",
+                    "Risks: too little clean data, UV-C and 12 V safety.",
             "summary": "Slide 8: built, found, next; thank the supervisors; ask for questions.",
         }
         for s in mine:
