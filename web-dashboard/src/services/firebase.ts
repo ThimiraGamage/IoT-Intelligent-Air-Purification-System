@@ -1,6 +1,9 @@
 import { getApps, initializeApp, type FirebaseApp, type FirebaseOptions } from "firebase/app";
 import { getAnalytics, isSupported, type Analytics } from "firebase/analytics";
 import {
+  applyActionCode,
+  checkActionCode,
+  confirmPasswordReset,
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
@@ -10,6 +13,7 @@ import {
   signInWithPopup,
   signOut,
   updateProfile,
+  verifyPasswordResetCode,
   type Auth,
   type User,
 } from "firebase/auth";
@@ -19,6 +23,7 @@ import {
   onValue,
   push,
   ref,
+  remove,
   set,
   update,
   type Database,
@@ -186,7 +191,37 @@ export async function registerWithFirebase(
 }
 
 export async function sendFirebasePasswordReset(email: string): Promise<void> {
-  await sendPasswordResetEmail(requireAuth(), email.trim());
+  const continueUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/login` : undefined;
+  await sendPasswordResetEmail(
+    requireAuth(),
+    email.trim(),
+    continueUrl ? { url: continueUrl } : undefined,
+  );
+}
+
+export async function verifyFirebasePasswordResetCode(
+  oobCode: string,
+): Promise<string> {
+  return verifyPasswordResetCode(requireAuth(), oobCode.trim());
+}
+
+export async function confirmFirebasePasswordReset(
+  oobCode: string,
+  newPassword: string,
+): Promise<void> {
+  await confirmPasswordReset(requireAuth(), oobCode.trim(), newPassword);
+}
+
+export async function applyFirebaseActionCode(oobCode: string): Promise<void> {
+  await applyActionCode(requireAuth(), oobCode.trim());
+}
+
+export async function checkFirebaseActionCodeEmail(
+  oobCode: string,
+): Promise<string> {
+  const info = await checkActionCode(requireAuth(), oobCode.trim());
+  return info.data.email ?? "";
 }
 
 export async function signOutFirebase(): Promise<void> {
@@ -201,6 +236,32 @@ export interface UserRegisteredDevice {
   room: string;
   serialNumber: string;
   registeredAt?: string;
+  shared?: boolean;
+  sharedBy?: string;
+}
+
+export interface DeviceShareRecord {
+  emailKey: string;
+  email: string;
+  invitedByUid: string;
+  invitedByEmail: string;
+  deviceName: string;
+  room: string;
+  sharedAt: string;
+  acceptedByUid?: string;
+}
+
+export interface IncomingDeviceInvite {
+  deviceId: string;
+  deviceName: string;
+  room: string;
+  ownerUid: string;
+  ownerEmail: string;
+  sharedAt: string;
+}
+
+export function emailToRtdbKey(email: string): string {
+  return encodeURIComponent(email.trim().toLowerCase()).replace(/\./g, "%2E");
 }
 
 export async function saveUserProfileInRtdb(
@@ -212,6 +273,242 @@ export async function saveUserProfileInRtdb(
     ...profile,
     updatedAt: new Date().toISOString(),
   });
+}
+
+export interface DeviceOwnerRecord {
+  uid: string;
+  email?: string;
+  boundAt?: string;
+}
+
+export async function checkDeviceBinding(
+  serialNumber: string,
+  currentUid?: string,
+): Promise<{ bound: boolean; ownedByCurrentUser: boolean; ownerEmail?: string }> {
+  if (!rtdb || !serialNumber) {
+    return { bound: false, ownedByCurrentUser: false };
+  }
+  try {
+    const snapshot = await Promise.race([
+      get(ref(rtdb, `devices/${serialNumber}/owner`)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
+    ]);
+    if (!snapshot || !snapshot.exists()) {
+      return { bound: false, ownedByCurrentUser: false };
+    }
+    const owner = snapshot.val() as DeviceOwnerRecord;
+    return {
+      bound: Boolean(owner?.uid),
+      ownedByCurrentUser: Boolean(currentUid && owner?.uid === currentUid),
+      ownerEmail: owner?.email,
+    };
+  } catch {
+    return { bound: false, ownedByCurrentUser: false };
+  }
+}
+
+export async function claimDeviceInRtdb(
+  uid: string,
+  email: string,
+  device: UserRegisteredDevice,
+): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!rtdb) return { ok: true };
+  const binding = await checkDeviceBinding(device.id, uid);
+  if (binding.bound && !binding.ownedByCurrentUser) {
+    return {
+      ok: false,
+      reason: `Purifier ${device.id} is already bound to another account${binding.ownerEmail ? ` (${binding.ownerEmail})` : ""}.`,
+    };
+  }
+  const now = new Date().toISOString();
+  await update(ref(rtdb, `devices/${device.id}/owner`), {
+    uid,
+    email,
+    boundAt: now,
+  });
+  await registerUserDeviceInRtdb(uid, {
+    ...device,
+    registeredAt: device.registeredAt ?? now,
+  });
+  return { ok: true };
+}
+
+export async function removeDeviceInRtdb(
+  uid: string,
+  deviceId: string,
+  userEmail?: string,
+): Promise<void> {
+  if (!rtdb) return;
+  await remove(ref(rtdb, `users/${uid}/devices/${deviceId}`));
+  const binding = await checkDeviceBinding(deviceId, uid);
+  if (binding.ownedByCurrentUser) {
+    await remove(ref(rtdb, `devices/${deviceId}/owner`));
+  } else if (userEmail) {
+    const key = emailToRtdbKey(userEmail);
+    await remove(ref(rtdb, `devices/${deviceId}/sharedWith/${key}`)).catch(
+      () => {},
+    );
+  }
+}
+
+export async function shareDeviceWithEmailInRtdb(params: {
+  deviceId: string;
+  deviceName: string;
+  room: string;
+  ownerUid: string;
+  ownerEmail: string;
+  targetEmail: string;
+}): Promise<{ ok: true } | { ok: false; reason: string }> {
+  if (!rtdb) {
+    return { ok: false, reason: "Cloud sharing is unavailable offline." };
+  }
+  const normalizedTarget = params.targetEmail.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedTarget)) {
+    return { ok: false, reason: "Enter a valid email address." };
+  }
+  if (normalizedTarget === params.ownerEmail.trim().toLowerCase()) {
+    return { ok: false, reason: "You already own this purifier." };
+  }
+  const emailKey = emailToRtdbKey(normalizedTarget);
+  const now = new Date().toISOString();
+  await update(ref(rtdb, `devices/${params.deviceId}/sharedWith/${emailKey}`), {
+    email: normalizedTarget,
+    invitedByUid: params.ownerUid,
+    invitedByEmail: params.ownerEmail.trim().toLowerCase(),
+    deviceName: params.deviceName,
+    room: params.room,
+    sharedAt: now,
+  });
+  await update(ref(rtdb, `devices/_invites/${emailKey}/${params.deviceId}`), {
+    deviceId: params.deviceId,
+    deviceName: params.deviceName,
+    room: params.room,
+    ownerUid: params.ownerUid,
+    ownerEmail: params.ownerEmail.trim().toLowerCase(),
+    sharedAt: now,
+  });
+  return { ok: true };
+}
+
+export async function revokeDeviceShareInRtdb(
+  deviceId: string,
+  targetEmail: string,
+): Promise<void> {
+  if (!rtdb) return;
+  const emailKey = emailToRtdbKey(targetEmail);
+  await remove(ref(rtdb, `devices/${deviceId}/sharedWith/${emailKey}`));
+  await remove(ref(rtdb, `devices/_invites/${emailKey}/${deviceId}`));
+}
+
+export function subscribeDeviceShareMembershipInRtdb(
+  deviceId: string,
+  userEmail: string,
+  onRevoked: () => void,
+): Unsubscribe {
+  if (!rtdb || !deviceId || !userEmail.trim()) return () => {};
+  const emailKey = emailToRtdbKey(userEmail);
+  return onValue(
+    ref(rtdb, `devices/${deviceId}/sharedWith/${emailKey}`),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onRevoked();
+      }
+    },
+    () => {
+      // Ignore transient listener errors
+    },
+  );
+}
+
+export function subscribeDeviceSharesInRtdb(
+  deviceId: string,
+  onShares: (shares: DeviceShareRecord[]) => void,
+): Unsubscribe {
+  if (!rtdb || !deviceId) {
+    onShares([]);
+    return () => {};
+  }
+  return onValue(
+    ref(rtdb, `devices/${deviceId}/sharedWith`),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onShares([]);
+        return;
+      }
+      const raw = snapshot.val() as Record<string, Omit<DeviceShareRecord, "emailKey">>;
+      const list: DeviceShareRecord[] = Object.entries(raw)
+        .filter(([, item]) => item && typeof item.email === "string")
+        .map(([emailKey, item]) => ({ emailKey, ...item }));
+      onShares(list);
+    },
+    () => {
+      onShares([]);
+    },
+  );
+}
+
+export function subscribeIncomingDeviceInvitesInRtdb(
+  userEmail: string,
+  onInvites: (invites: IncomingDeviceInvite[]) => void,
+): Unsubscribe {
+  if (!rtdb || !userEmail.trim()) {
+    onInvites([]);
+    return () => {};
+  }
+  const emailKey = emailToRtdbKey(userEmail);
+  return onValue(
+    ref(rtdb, `devices/_invites/${emailKey}`),
+    (snapshot) => {
+      if (!snapshot.exists()) {
+        onInvites([]);
+        return;
+      }
+      const raw = snapshot.val() as Record<string, IncomingDeviceInvite>;
+      const list = Object.values(raw).filter(
+        (item) => item && typeof item.deviceId === "string",
+      );
+      onInvites(list);
+    },
+    () => {
+      onInvites([]);
+    },
+  );
+}
+
+export async function acceptDeviceInviteInRtdb(
+  uid: string,
+  userEmail: string,
+  invite: IncomingDeviceInvite,
+): Promise<void> {
+  if (!rtdb) return;
+  const emailKey = emailToRtdbKey(userEmail);
+  const now = new Date().toISOString();
+  await update(ref(rtdb, `users/${uid}/devices/${invite.deviceId}`), {
+    id: invite.deviceId,
+    name: invite.deviceName,
+    room: invite.room,
+    serialNumber: invite.deviceId,
+    registeredAt: now,
+    shared: true,
+    sharedBy: invite.ownerEmail,
+  });
+  await update(ref(rtdb, `devices/${invite.deviceId}/sharedWith/${emailKey}`), {
+    acceptedByUid: uid,
+    acceptedAt: now,
+  });
+  await remove(ref(rtdb, `devices/_invites/${emailKey}/${invite.deviceId}`));
+}
+
+export async function declineDeviceInviteInRtdb(
+  userEmail: string,
+  deviceId: string,
+): Promise<void> {
+  if (!rtdb) return;
+  const emailKey = emailToRtdbKey(userEmail);
+  await remove(ref(rtdb, `devices/_invites/${emailKey}/${deviceId}`));
+  await remove(ref(rtdb, `devices/${deviceId}/sharedWith/${emailKey}`)).catch(
+    () => {},
+  );
 }
 
 export async function registerUserDeviceInRtdb(
@@ -261,7 +558,10 @@ export function subscribeUserDevicesInRtdb(
   uid: string,
   onDevices: (devices: UserRegisteredDevice[]) => void,
 ): Unsubscribe {
-  if (!rtdb) return () => {};
+  if (!rtdb) {
+    onDevices([]);
+    return () => {};
+  }
   return onValue(
     ref(rtdb, `users/${uid}/devices`),
     (snapshot) => {
@@ -271,12 +571,17 @@ export function subscribeUserDevicesInRtdb(
       }
       const raw = snapshot.val() as Record<string, UserRegisteredDevice>;
       const list = Object.values(raw).filter(
-        (d) => d && typeof d.id === "string" && typeof d.name === "string",
+        (d) =>
+          d &&
+          typeof d.id === "string" &&
+          /^AERIS-[A-F0-9]{8,12}$/i.test(d.id) &&
+          typeof d.name === "string",
       );
       onDevices(list);
     },
     () => {
-      // Ignore permission errors when rules are locked
+      // Ensure listeners always resolve to an empty device list on permission/network errors
+      onDevices([]);
     },
   );
 }

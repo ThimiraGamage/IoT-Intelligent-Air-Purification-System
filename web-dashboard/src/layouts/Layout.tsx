@@ -78,7 +78,7 @@ export default function Layout() {
     navigation.flatMap((n) => n.items).find((n) => n.to === location.pathname)
       ?.label || "Workspace";
   useEffect(() => {
-    document.title = `${title} · Aeris`;
+    document.title = `${title} · OxyNest`;
     window.scrollTo(0, 0);
   }, [title]);
   useEffect(() => {
@@ -86,17 +86,24 @@ export default function Layout() {
     else helpRef.current?.close();
   }, [help]);
 
-  if (!authReady) {
+  const isLiveCloudMode =
+    isFirebaseConfigured && import.meta.env.MODE !== "test";
+
+  if (!authReady || (isLiveCloudMode && currentUser && !app.devicesLoaded)) {
     return (
       <div className="loading-screen" role="status">
         <Wind className="loading-icon" size={36} />
-        <span>Loading your Aeris account…</span>
+        <span>Loading your OxyNest account…</span>
       </div>
     );
   }
 
+  if (isLiveCloudMode && !currentUser) {
+    return <Navigate to="/login" replace />;
+  }
+
   if (
-    isFirebaseConfigured &&
+    isLiveCloudMode &&
     currentUser &&
     app.devices.length === 0 &&
     location.pathname !== "/devices" &&
@@ -123,14 +130,14 @@ export default function Layout() {
         <Link
           to="/"
           className="brand"
-          aria-label="Aeris home"
+          aria-label="OxyNest home"
           onClick={() => setMobileOpen(false)}
         >
           <span className="brand-symbol">
             <Wind size={28} />
           </span>
           <span className="brand-text">
-            aeris<span className="brand-period">.</span>
+            OxyNest<span className="brand-period">.</span>
           </span>
         </Link>
         <button
@@ -194,7 +201,7 @@ export default function Layout() {
             <span>Help & support</span>
           </button>
           <div className="sidebar-foot">
-            <span>AERIS · RESEARCH EDITION</span>
+            <span>OXYNEST · RESEARCH EDITION</span>
             <button
               className="icon-button"
               aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
@@ -227,10 +234,14 @@ export default function Layout() {
             <span className="demo-badge">
               <span />
               {!currentUser
-                ? "Presentation · Simulated"
-                : app.telemetrySource === "live"
-                  ? "Live ESP32"
-                  : "Waiting for ESP32"}
+                ? "Sign in required"
+                : app.devices.length === 0
+                  ? "No purifier paired"
+                  : app.calibrating && app.device.online
+                    ? "Calibrating sensor"
+                    : app.device.online && app.telemetrySource === "live"
+                      ? "Purifier is online"
+                      : "Waiting for purifier"}
             </span>
             <button
               className="icon-button theme-toggle"
@@ -273,13 +284,16 @@ export default function Layout() {
             </Link>
           </div>
         </header>
-        {app.connection !== "connected" && (
+        {app.devices.length > 0 && app.connection !== "connected" && (
           <div className="connection-banner" role="status">
             <WifiOff size={16} />
             {app.connection === "reconnecting"
               ? "Reconnecting to your purifier…"
-              : "Purifier disconnected. Displaying the last known readings."}
-            <button onClick={app.simulateConnection}>Reconnect</button>
+              : "Purifier disconnected. Waiting for live readings."}
+            {!isLiveCloudMode &&
+              !/^AERIS-[A-F0-9]{8,12}$/.test(app.device.id) && (
+                <button onClick={app.simulateConnection}>Reconnect</button>
+              )}
           </div>
         )}
         <main id="main-content" className="main-content">
@@ -290,8 +304,8 @@ export default function Layout() {
           <span>
             <ShieldCheck size={13} />{" "}
             {app.telemetrySource === "live"
-              ? "Live telemetry · Firebase RTDB"
-              : "Connected · Firebase RTDB"}
+              ? "Live readings · From your purifier"
+              : "Connected · OxyNest"}
           </span>
         </footer>
       </div>
@@ -335,7 +349,7 @@ export default function Layout() {
           </button>
         </div>
         <p>
-          Aeris is a research prototype dashboard. Demo mode uses simulated
+          OxyNest is a research prototype dashboard. Demo mode uses simulated
           sensor readings and device acknowledgements.
         </p>
         <details>

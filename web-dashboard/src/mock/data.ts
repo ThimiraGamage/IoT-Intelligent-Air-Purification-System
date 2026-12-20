@@ -8,11 +8,12 @@ import type {
   Settings,
 } from "../types";
 import { calculateAqi } from "../utils/aqi";
+import { vocIndexToWellUgM3 } from "../utils/gas";
 
 export const initialDevices: Device[] = [
   {
     id: "aeris-living",
-    name: "Aeris One",
+    name: "OxyNest One",
     room: "Living room",
     online: true,
     power: true,
@@ -29,7 +30,7 @@ export const initialDevices: Device[] = [
   },
   {
     id: "aeris-bedroom",
-    name: "Aeris Mini",
+    name: "OxyNest Mini",
     room: "Bedroom",
     online: true,
     power: true,
@@ -55,6 +56,7 @@ export const initialSettings: Settings = {
   notifications: true,
   emailNotifications: false,
   analyticsConsent: false,
+  rhCorrectionEnabled: true,
 };
 export const initialRules: AutomationRule[] = [
   {
@@ -131,7 +133,7 @@ export function initialNotifications(now = Date.now()): AppNotification[] {
   ];
 }
 
-const round = (value: number, decimals = 1) => Number(value.toFixed(decimals));
+const round = (value: number, decimals = 2) => Number(value.toFixed(decimals));
 
 /** Deterministic, reproducible historical demo data, not captured research data. */
 export function createHistory(
@@ -154,12 +156,14 @@ export function createHistory(
       pm1: round(pm25 * 0.63),
       pm25,
       pm10,
+      tps: round(0.85 + Math.abs(Math.sin(index / 14)) * 0.65),
       co2: Math.round(
         (bedroom ? 590 : 620) +
           90 * Math.sin(index / 9) +
           Math.abs(Math.cos(index / 13)) * 110,
       ),
-      tvoc: Math.round(88 + Math.abs(Math.sin(index / 10)) * 80 + cooking * 4),
+      tvoc: vocIndexToWellUgM3(Math.round(88 + Math.abs(Math.sin(index / 10)) * 55 + cooking * 3)),
+      nox: Math.max(1, Math.round(1 + (cooking > 0 ? cooking * 1.4 : Math.abs(Math.sin(index / 16)) * 4))),
       temperature: round(24 + Math.sin(index / 20) * 1.5),
       humidity: Math.round(47 + Math.sin(index / 17) * 7),
       aqi: calculateAqi(pm25, pm10),
@@ -208,8 +212,10 @@ export function makeLivePoint(
     pm1: round(pm25 * 0.65),
     pm25,
     pm10,
+    tps: round(0.95 + Math.abs(Math.sin(tick / 11)) * 0.45),
     co2: Math.round((bedroom ? 612 : 648) + Math.sin(tick / 7) * 24),
-    tvoc: Math.round(108 + Math.sin(tick / 6) * 17),
+    tvoc: vocIndexToWellUgM3(Math.round(100 + Math.sin(tick / 6) * 15)),
+    nox: Math.max(1, Math.round(1 + Math.abs(Math.sin(tick / 9)) * 3)),
     temperature: round(24.6 + Math.sin(tick / 20) * 0.4),
     humidity: Math.round(48 + Math.sin(tick / 13) * 3),
     aqi: calculateAqi(pm25, pm10),
@@ -221,13 +227,17 @@ export const sensorMeta: Record<SensorKey, { label: string; unit: string }> = {
   pm1: { label: "PM1.0", unit: "µg/m³" },
   pm25: { label: "PM2.5", unit: "µg/m³" },
   pm10: { label: "PM10", unit: "µg/m³" },
+  tps: { label: "TPS", unit: "µm" },
   co2: { label: "CO₂", unit: "ppm" },
-  tvoc: { label: "TVOC", unit: "ppb" },
+  tvoc: { label: "TVOC (VOC)", unit: "µg/m³" },
+  nox: { label: "NOx Gases", unit: "idx" },
   temperature: { label: "Temperature", unit: "°C" },
   humidity: { label: "Humidity", unit: "%" },
 };
 
 function sensorStatus(key: SensorKey, value: number): string {
+  if (key === "tps")
+    return value <= 1.0 ? "Ultrafine" : value <= 2.5 ? "Fine" : "Coarse";
   if (key === "temperature")
     return value >= 18 && value <= 28 ? "Comfortable" : "Outside comfort range";
   if (key === "humidity")
@@ -239,7 +249,19 @@ function sensorStatus(key: SensorKey, value: number): string {
   if (key === "co2")
     return value < 800 ? "Good" : value < 1200 ? "Elevated" : "High";
   if (key === "tvoc")
-    return value < 220 ? "Low" : value < 660 ? "Elevated" : "High";
+    return value <= 300
+      ? "Good"
+      : value <= 500
+        ? "Normal"
+        : value <= 1000
+          ? "Elevated"
+          : "High";
+  if (key === "nox")
+    return value <= 20
+      ? "Clean Air"
+      : value <= 150
+        ? "Moderate Fumes"
+        : "High Fumes";
   const limit = key === "pm1" ? 10 : key === "pm25" ? 9 : 54;
   return value <= limit ? "Good" : value <= limit * 3 ? "Elevated" : "High";
 }
@@ -248,7 +270,27 @@ export function readingsFromHistory(
   history: HistoryPoint[],
   online = true,
   availability?: Partial<Record<SensorKey, boolean>>,
+  correctedKeys?: SensorKey[],
+  calibratingKeys?: SensorKey[],
 ): SensorReading[] {
+  if (!history.length) {
+    const emptyAt = new Date().toISOString();
+    return (Object.keys(sensorMeta) as SensorKey[]).map((key) => {
+      const isCalibrating = online && Boolean(calibratingKeys?.includes(key));
+      return {
+        key,
+        ...sensorMeta[key],
+        value: 0,
+        status: isCalibrating ? "Calibrating" : "Unavailable",
+        trend: 0,
+        available: false,
+        corrected: false,
+        calibrating: isCalibrating,
+        updatedAt: emptyAt,
+        history: [],
+      };
+    });
+  }
   const latest = history[history.length - 1];
   const hourAgo = Date.parse(latest.timestamp) - 3600000;
   const previous = history.reduce(
@@ -260,12 +302,17 @@ export function readingsFromHistory(
     history[0],
   );
   return (Object.keys(sensorMeta) as SensorKey[]).map((key) => {
-    const available = online && (availability?.[key] ?? true);
+    const isCalibrating = online && Boolean(calibratingKeys?.includes(key));
+    const available = !isCalibrating && online && (availability?.[key] ?? true);
     return {
       key,
       ...sensorMeta[key],
       value: latest[key],
-      status: available ? sensorStatus(key, latest[key]) : "Unavailable",
+      status: isCalibrating
+        ? "Calibrating"
+        : available
+          ? sensorStatus(key, latest[key])
+          : "Unavailable",
       trend:
         previous[key] === 0
           ? 0
@@ -273,6 +320,8 @@ export function readingsFromHistory(
               ((latest[key] - previous[key]) / Math.abs(previous[key])) * 100,
             ),
       available,
+      corrected: available && Boolean(correctedKeys?.includes(key)),
+      calibrating: isCalibrating,
       updatedAt: latest.timestamp,
       history: history.slice(-24).map((point) => point[key]),
     };

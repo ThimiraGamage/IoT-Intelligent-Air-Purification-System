@@ -7,7 +7,7 @@ export default function ProductVisual({
     <div
       className={`product-visual ${className}`}
       role="img"
-      aria-label="Original white Aeris purifier prototype with a charcoal radial grille and teal connectivity indicators"
+      aria-label="Original white OxyNest purifier prototype with a charcoal radial grille and teal connectivity indicators"
     >
       <div className="product-halo halo-one" />
       <div className="product-halo halo-two" />
