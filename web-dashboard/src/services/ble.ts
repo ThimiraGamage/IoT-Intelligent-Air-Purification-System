@@ -37,7 +37,8 @@ export interface BleDeviceHandle {
 
 interface NavigatorBluetooth {
   requestDevice(options: {
-    filters: Array<{ namePrefix?: string; services?: string[] }>;
+    filters?: Array<{ namePrefix?: string; services?: string[] }>;
+    acceptAllDevices?: boolean;
     optionalServices?: string[];
   }): Promise<BleDeviceHandle>;
   getDevices?: () => Promise<BleDeviceHandle[]>;
@@ -175,23 +176,51 @@ export async function getKnownAerisDevices(): Promise<DiscoveredAerisDevice[]> {
   }
 }
 
-export async function discoverAerisOverBluetooth(): Promise<DiscoveredAerisDevice> {
+export async function discoverAerisOverBluetooth(
+  acceptAll = false,
+): Promise<DiscoveredAerisDevice> {
   if (!isWebBluetoothSupported()) {
     throw new Error(
-      "Web Bluetooth is not supported in this browser. Use Chrome or Edge on desktop/Android over HTTPS or localhost.",
+      "Web Bluetooth is not supported in this browser (iOS Safari/Chrome and Firefox block Web Bluetooth). Use Chrome on Android/Desktop, or switch to Manual S/N entry.",
     );
   }
   const bluetooth = (navigator as unknown as { bluetooth: NavigatorBluetooth })
     .bluetooth;
 
-  const device = await bluetooth.requestDevice({
-    filters: [
-      { namePrefix: "Aeris-" },
-      { namePrefix: "OxyNest-" },
-      { services: [AERIS_BLE_SERVICE_UUID] },
-    ],
-    optionalServices: [AERIS_BLE_SERVICE_UUID],
-  });
+  let device: BleDeviceHandle;
+  try {
+    device = await bluetooth.requestDevice(
+      acceptAll
+        ? {
+            acceptAllDevices: true,
+            optionalServices: [AERIS_BLE_SERVICE_UUID],
+          }
+        : {
+            filters: [
+              { namePrefix: "Aeris-" },
+              { namePrefix: "OxyNest-" },
+              { services: [AERIS_BLE_SERVICE_UUID] },
+            ],
+            optionalServices: [AERIS_BLE_SERVICE_UUID],
+          },
+    );
+  } catch (err) {
+    const name = err instanceof Error ? err.name : "";
+    const msg = err instanceof Error ? err.message : "";
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      throw new Error(
+        "Bluetooth permission was blocked by your phone/browser. Enable Bluetooth and Nearby Devices (Location) permission for Chrome, then tap Scan again.",
+      );
+    }
+    if (name === "NotFoundError") {
+      throw new Error(
+        msg.toLowerCase().includes("cancel")
+          ? "Bluetooth scan cancelled."
+          : "No OxyNest purifier found nearby. Make sure the purifier is in BLE pairing mode, or try 'Show all Bluetooth devices'.",
+      );
+    }
+    throw err;
+  }
 
   if (!device.gatt) {
     throw new Error("Could not connect to this Bluetooth device.");

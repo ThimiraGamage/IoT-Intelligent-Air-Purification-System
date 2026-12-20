@@ -34,6 +34,13 @@ export function validateCommand(
   )
     return "Choose a fan speed from 1 to 5.";
   if (
+    patch.fanPercent !== undefined &&
+    (!Number.isFinite(patch.fanPercent) ||
+      patch.fanPercent < 0 ||
+      patch.fanPercent > 100)
+  )
+    return "Fan speed percentage must be between 0 and 100%.";
+  if (
     patch.brightness !== undefined &&
     (!Number.isFinite(patch.brightness) ||
       patch.brightness < 0 ||
@@ -50,6 +57,19 @@ export function validateCommand(
   return null;
 }
 
+export function fanPercentToStage(pct: number): number {
+  if (pct <= 28) return 1;
+  if (pct <= 48) return 2;
+  if (pct <= 68) return 3;
+  if (pct <= 88) return 4;
+  return 5;
+}
+
+export function fanStageToPercent(stage: number): number {
+  const map = [0, 25, 45, 65, 85, 100];
+  return map[Math.max(0, Math.min(5, Math.round(stage)))] ?? 45;
+}
+
 export function confirmedDeviceState(
   device: Device,
   patch: Partial<Device>,
@@ -59,6 +79,7 @@ export function confirmedDeviceState(
     "power",
     "mode",
     "fanSpeed",
+    "fanPercent",
     "uv",
     "aroma",
     "childLock",
@@ -66,10 +87,30 @@ export function confirmedDeviceState(
   ] as const;
   for (const key of allowed)
     if (patch[key] !== undefined) Object.assign(next, { [key]: patch[key] });
-  if (patch.mode === "sleep" || patch.mode === "eco") next.fanSpeed = 1;
-  if (patch.mode === "sleep") next.brightness = 20;
-  if (patch.mode === "turbo") next.fanSpeed = 5;
-  if (patch.mode === "auto") next.fanSpeed = 2;
+  if (patch.fanPercent !== undefined) {
+    const clamped = Math.max(0, Math.min(100, Math.round(patch.fanPercent)));
+    next.fanPercent = clamped;
+    next.fanSpeed = fanPercentToStage(clamped);
+  } else if (patch.fanSpeed !== undefined) {
+    next.fanPercent = fanStageToPercent(patch.fanSpeed);
+  }
+  if (patch.mode === "sleep") {
+    next.fanSpeed = 1;
+    next.fanPercent = 25;
+    next.brightness = 20;
+  }
+  if (patch.mode === "eco") {
+    next.fanSpeed = 1;
+    next.fanPercent = 30;
+  }
+  if (patch.mode === "turbo") {
+    next.fanSpeed = 5;
+    next.fanPercent = 100;
+  }
+  if (patch.mode === "auto") {
+    next.fanSpeed = 2;
+    next.fanPercent = next.fanPercent ?? 45;
+  }
   if (!next.power || !next.interlockClosed) next.uv = false;
   if (!next.power) next.aroma = false;
   return next;
