@@ -33,6 +33,21 @@
 #include "secrets.example.h"
 #endif
 
+// Optional WPA2-Enterprise (PEAP / MSCHAPv2, e.g. campus Wi-Fi with a username + password).
+// Set these in secrets.h (never committed). Left empty, the normal SSID + password path is used.
+#ifndef WIFI_ENT_SSID
+#define WIFI_ENT_SSID ""
+#endif
+#ifndef WIFI_ENT_USERNAME
+#define WIFI_ENT_USERNAME ""
+#endif
+#ifndef WIFI_ENT_PASSWORD
+#define WIFI_ENT_PASSWORD ""
+#endif
+#ifndef WIFI_ENT_IDENTITY
+#define WIFI_ENT_IDENTITY ""  // outer identity; empty = use the username
+#endif
+
 // --- Pin & timing configuration ---
 #define I2C_SDA_PIN 21
 #define I2C_SCL_PIN 22
@@ -881,9 +896,26 @@ static void loadWifiCredentials() {
   savedPass = prefs.getString("pass", "");
   prefs.end();
 
-  if (savedSsid.isEmpty() && String(WIFI_SSID) != "YOUR_WIFI_SSID") {
+  if (savedSsid.isEmpty() && strlen(WIFI_ENT_SSID) > 0 && strlen(WIFI_ENT_USERNAME) > 0) {
+    savedSsid = String(WIFI_ENT_SSID);
+    savedPass = "";
+  } else if (savedSsid.isEmpty() && String(WIFI_SSID) != "YOUR_WIFI_SSID") {
     savedSsid = String(WIFI_SSID);
     savedPass = String(WIFI_PASSWORD);
+  }
+}
+
+static bool isEnterpriseSsid(const String& ssid) {
+  return strlen(WIFI_ENT_USERNAME) > 0 && strlen(WIFI_ENT_SSID) > 0 && ssid == String(WIFI_ENT_SSID);
+}
+
+// Start a station connection: WPA2-Enterprise for the configured campus SSID, plain password otherwise.
+static void beginSta(const String& ssid, const String& pass) {
+  if (isEnterpriseSsid(ssid)) {
+    const char* identity = strlen(WIFI_ENT_IDENTITY) > 0 ? WIFI_ENT_IDENTITY : WIFI_ENT_USERNAME;
+    WiFi.begin(ssid.c_str(), WPA2_AUTH_PEAP, identity, WIFI_ENT_USERNAME, WIFI_ENT_PASSWORD);
+  } else {
+    WiFi.begin(ssid.c_str(), pass.c_str());
   }
 }
 
@@ -911,7 +943,7 @@ static bool connectSta(const String& ssid, const String& pass) {
   Serial.println(ssid);
 
   WiFi.mode(setupPortalActive ? WIFI_AP_STA : WIFI_STA);
-  WiFi.begin(ssid.c_str(), pass.c_str());
+  beginSta(ssid, pass);
 
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < WIFI_CONNECT_TIMEOUT_MS) {
@@ -1012,7 +1044,7 @@ static void ensureWifiConnected() {
     return;
   }
   lastWifiRetryMs = now;
-  WiFi.begin(savedSsid.c_str(), savedPass.c_str());
+  beginSta(savedSsid, savedPass);
 }
 
 static String buildFirebaseUrl(const String& path) {
