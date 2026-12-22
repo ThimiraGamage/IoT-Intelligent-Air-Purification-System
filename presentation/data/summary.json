@@ -1,0 +1,61 @@
+{
+  "device": "AERIS-C0B761A99B20",
+  "start": "2026-12-18 22:39",
+  "end": "2026-12-19 10:01",
+  "span_h": 11.357777777777779,
+  "records": 605,
+  "timestamped": 592,
+  "completeness_pct": 86.74416332910032,
+  "pm_availability_pct": 94.0495867768595,
+  "pm25_raw": {
+    "n": 569,
+    "mean": 39.58449912126537,
+    "sd": 17.941817590608395,
+    "min": 32.76,
+    "max": 392.23,
+    "median": 36.79
+  },
+  "pm25_corrected": {
+    "n": 569,
+    "mean": 20.901405975395434,
+    "sd": 10.046630686981482,
+    "min": 16.94,
+    "max": 219.57,
+    "median": 18.97
+  },
+  "rh": {
+    "n": 583,
+    "mean": 85.58867924528306,
+    "sd": 1.792590651069134,
+    "min": 78.27,
+    "max": 88.63,
+    "median": 86.11
+  },
+  "gf": {
+    "n": 605,
+    "mean": 1.8515537190082643,
+    "sd": 0.23735553118823513,
+    "min": 1.0,
+    "max": 2.17,
+    "median": 1.93
+  },
+  "pm25_reduction_pct": 47.198003159355636,
+  "auto_checked": 465,
+  "auto_agree_pct": 100.0,
+  "continuous_switch": "2026-12-19 08:21",
+  "continuous_checked": 16,
+  "continuous_agree_pct": 87.5,
+  "continuous_mean_abs_err": 4.125,
+  "fan_rpm_max": 8881.0,
+  "modes": {
+    "auto": 498,
+    "manual": 33,
+    "turbo": 74
+  },
+  "all_devices_records": 3586,
+  "devices": [
+    "AERIS-10B2C44185C8",
+    "AERIS-840511E9BFB4",
+    "AERIS-C0B761A99B20"
+  ]
+}
